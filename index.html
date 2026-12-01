@@ -32,12 +32,19 @@ body {
   display: flex; align-items: center; justify-content: center;
 }
 
+/* 2つの枠を交互に使う。表示中の枠が .front、もう一方は次の画像の先読み用で非表示。
+   次へ進むときは先読み側に .entering を付けて上に重ねてフェードインし、終わったら .front にする。
+   画像を別の枠へコピーしないので、切り替えの最後に読み込み・デコードし直すことがない。 */
 .img-slot {
   position: absolute;
   width: 100%; height: 100%;
   display: flex; align-items: center; justify-content: center;
-  transition: opacity 0.25s ease;
+  /* 縦横比が違う画像の余白から下の枠の画像が透けないように塗りつぶす */
+  background: #000;
+  opacity: 0; z-index: 1;
 }
+.img-slot.front    { opacity: 1; z-index: 2; }
+.img-slot.entering { opacity: 1; z-index: 3; transition: opacity var(--fade-ms) ease; }
 .img-slot img {
   width: 100%; height: 100%;
   object-fit: contain; display: block;
@@ -45,8 +52,6 @@ body {
   -webkit-user-drag: none;
   pointer-events: none;
 }
-#slot-current { opacity: 1; z-index: 2; }
-#slot-next    { opacity: 0; z-index: 1; }
 
 /* ============================================================
    常時表示のメニューボタン（右上）
@@ -349,8 +354,8 @@ body {
 
 <!-- ビュアー -->
 <div id="viewer">
-  <div class="img-slot" id="slot-current"><img id="img-current" src="" alt=""></div>
-  <div class="img-slot" id="slot-next"   ><img id="img-next"    src="" alt=""></div>
+  <div class="img-slot front" id="slot-a"><img id="img-a" alt=""></div>
+  <div class="img-slot"       id="slot-b"><img id="img-b" alt=""></div>
 </div>
 
 <!-- トースト -->
@@ -378,16 +383,22 @@ body {
 // ============================================================
 //  ビュアー状態
 // ============================================================
+const FADE_MS = 250;  // 次の画像へのフェード時間
+document.documentElement.style.setProperty("--fade-ms", `${FADE_MS}ms`);
+
 let indices      = [];
 let cursor       = 0;
 let slideTimer   = null;
 let isTransiting = false;
 let uiVisible    = false;
+let fadeTimer    = null;
+// 再読込・削除で表示し直したとき、途中の切り替えを打ち切るための番号
+let transitionId = 0;
 
-const imgCurrent  = document.getElementById("img-current");
-const imgNext     = document.getElementById("img-next");
-const slotCurrent = document.getElementById("slot-current");
-const slotNext    = document.getElementById("slot-next");
+// front が表示中の枠、back が次の画像を先読みしている枠。切り替えのたびに入れ替える。
+let front = {slot: document.getElementById("slot-a"), img: document.getElementById("img-a")};
+let back  = {slot: document.getElementById("slot-b"), img: document.getElementById("img-b")};
+
 const counter     = document.getElementById("counter");
 const btnSlide    = document.getElementById("btn-slide");
 const ui          = document.getElementById("ui");
@@ -426,6 +437,7 @@ function shuffle(arr) {
 
 // サーバーが返した表示可能なインデックス（削除済みを除く）で並び順を作り直す
 function resetIndices(data) {
+  cancelTransition();
   indices = shuffle(data.indices);
   cursor  = 0;
   if (indices.length > 0) { showImage(indices[cursor]); preloadNext(); }
@@ -436,32 +448,43 @@ function resetIndices(data) {
 //  画像表示
 // ============================================================
 function showImage(index) {
-  imgCurrent.src = `/api/image/${index}?t=${Date.now()}`;
+  front.img.src = `/api/image/${index}?t=${Date.now()}`;
 }
 function preloadNext() {
   if (indices.length < 2) return;
-  imgNext.src = `/api/image/${indices[(cursor + 1) % indices.length]}`;
+  back.img.src = `/api/image/${indices[(cursor + 1) % indices.length]}`;
+}
+
+// 進行中の切り替えをやめ、表示中の枠だけが見える状態に戻す
+function cancelTransition() {
+  transitionId++;
+  clearTimeout(fadeTimer);
+  back.slot.classList.remove("entering");
+  isTransiting = false;
 }
 
 // ============================================================
 //  次の画像
 // ============================================================
-function nextImage() {
-  if (isTransiting || indices.length === 0) return;
+async function nextImage() {
+  if (isTransiting || indices.length < 2) return;
   isTransiting = true;
+  const id = transitionId;
+  // 先読みが終わっていないとき（遅いサーバー・大きな画像）は、表示できる状態になるまで待ってからフェードする。
+  // 読み込みに失敗した画像（別の端末で削除済みなど）も、止まらないようにそのまま進める。
+  try { await back.img.decode(); } catch (e) { /* 何もしない */ }
+  if (id !== transitionId) return;  // 待っている間に再読込・削除で表示し直された
+
   cursor = (cursor + 1) % indices.length;
-  slotNext.style.zIndex   = 3;
-  slotCurrent.style.zIndex = 2;
-  slotNext.style.opacity  = 1;
-  setTimeout(() => {
-    imgCurrent.src = imgNext.src;
-    slotNext.style.opacity  = 0;
-    slotNext.style.zIndex   = 1;
-    slotCurrent.style.zIndex = 2;
-    updateCounter();
+  updateCounter();
+  back.slot.classList.add("entering");
+  fadeTimer = setTimeout(() => {
+    front.slot.classList.remove("front");
+    back.slot.classList.replace("entering", "front");
+    [front, back] = [back, front];
     preloadNext();
     isTransiting = false;
-  }, 260);
+  }, FADE_MS);
 }
 
 function updateCounter() {
@@ -510,13 +533,17 @@ async function deleteCurrent() {
   const res = await fetch(`/api/image/${index}/delete`, {method: "POST"});
   if (!res.ok) { toast("削除できませんでした"); return; }
 
-  indices.splice(cursor, 1);
+  // 削除の通信中に自動再生で次へ進んでいることがあるため、途中の切り替えをやめ、
+  // cursor ではなく削除した画像そのものの位置で一覧から外す
+  cancelTransition();
+  const pos = indices.indexOf(index);
+  if (pos !== -1) indices.splice(pos, 1);
   if (indices.length === 0) {
-    imgCurrent.removeAttribute("src");
-    imgNext.removeAttribute("src");
+    front.img.removeAttribute("src");
+    back.img.removeAttribute("src");
     cursor = 0;
   } else {
-    cursor %= indices.length;
+    cursor = (pos === -1 ? cursor : pos) % indices.length;
     showImage(indices[cursor]);
     preloadNext();
   }
