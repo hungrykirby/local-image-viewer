@@ -34,7 +34,7 @@ For ad-hoc verification, copy `server.py`/`receiver.py`/`index.html` to a temp d
   - Dedup/tombstones: `data/nightdrop.db` table `images(sha256 PK, state stored|deleted, ...)`. Dedup is by hash only, regardless of batch. Images already in the receive folder that were not received through the API are not in the DB.
   - Viewer delete (`POST /api/image/<index>/delete`) moves the file to `<receive folder>/.trash/YYYY-MM-DD/` and upserts `state=deleted`, so a re-send returns `deleted`. This works for any viewed image, not only received ones.
   - Log: `data/upload.log`, tab-separated (time, status, batch, filename, sha256, remote, detail).
-- **Frontend** is a single self-contained `index.html` (inline CSS + vanilla JS, no CDN/framework). Two stacked slots (`slot-current` / `slot-next`) crossfade; the next image is preloaded into `img-next`.
+- **Frontend** is a single self-contained `index.html` (inline CSS + vanilla JS, no CDN/framework). Two stacked slots (`slot-a` / `slot-b`) swap roles on every advance (`front` = shown, `back` = preloading the next image): `nextImage` waits for `back.img.decode()`, fades `back` in on top, then swaps `front`/`back`. Never copy `src` from one slot to the other at the end of a fade: the copy has to be re-decoded, and the old image shows until it is (the flicker this design fixes). `resetIndices` / `deleteCurrent` call `cancelTransition` before showing a new image.
 
 ## Security constraints to preserve
 
