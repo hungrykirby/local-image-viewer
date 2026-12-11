@@ -32,8 +32,9 @@ body {
   display: flex; align-items: center; justify-content: center;
 }
 
-/* 2つの枠を交互に使う。表示中の枠が .front、もう一方は次の画像の先読み用で非表示。
-   次へ進むときは先読み側に .entering を付けて上に重ねてフェードインし、終わったら .front にする。
+/* 枠を重ねて使う。一番上が表示中で、その下に次・その次の画像を先に描いておく（重ね順は JS が決める）。
+   次へ進むときは一番上の枠に .leaving を付けてフェードアウトし、下の枠を見せる。
+   下の枠は描き終わっているので、タップした瞬間に切り替えを始められる。
    画像を別の枠へコピーしないので、切り替えの最後に読み込み・デコードし直すことがない。 */
 .img-slot {
   position: absolute;
@@ -41,10 +42,10 @@ body {
   display: flex; align-items: center; justify-content: center;
   /* 縦横比が違う画像の余白から下の枠の画像が透けないように塗りつぶす */
   background: #000;
-  opacity: 0; z-index: 1;
+  /* 枠ごとに別のレイヤーにして、下に隠れている間に描いておく */
+  will-change: opacity;
 }
-.img-slot.front    { opacity: 1; z-index: 2; }
-.img-slot.entering { opacity: 1; z-index: 3; transition: opacity var(--fade-ms) ease; }
+.img-slot.leaving { opacity: 0; transition: opacity var(--fade-ms) ease; }
 .img-slot img {
   width: 100%; height: 100%;
   object-fit: contain; display: block;
@@ -354,8 +355,10 @@ body {
 
 <!-- ビュアー -->
 <div id="viewer">
-  <div class="img-slot front" id="slot-a"><img id="img-a" alt=""></div>
-  <div class="img-slot"       id="slot-b"><img id="img-b" alt=""></div>
+  <!-- 表示中の1枚 + 先読みの2枚。枠を増やすと先読みの枚数が増える -->
+  <div class="img-slot"></div>
+  <div class="img-slot"></div>
+  <div class="img-slot"></div>
 </div>
 
 <!-- トースト -->
@@ -395,9 +398,12 @@ let fadeTimer    = null;
 // 再読込・削除で表示し直したとき、途中の切り替えを打ち切るための番号
 let transitionId = 0;
 
-// front が表示中の枠、back が次の画像を先読みしている枠。切り替えのたびに入れ替える。
-let front = {slot: document.getElementById("slot-a"), img: document.getElementById("img-a")};
-let back  = {slot: document.getElementById("slot-b"), img: document.getElementById("img-b")};
+// slots[0] が表示中の枠、slots[1] 以降が次・その次の画像を先読みする枠。次へ進むたびに先頭を末尾へ回す。
+// ready は、その枠の画像が表示できる状態（読み込みとデコードが済んだ状態）になったら終わる Promise。
+const slots = [...document.querySelectorAll(".img-slot")].map(el => ({
+  el, url: "", ready: Promise.resolve(),
+}));
+stackSlots();
 
 const counter     = document.getElementById("counter");
 const btnSlide    = document.getElementById("btn-slide");
@@ -440,26 +446,50 @@ function resetIndices(data) {
   cancelTransition();
   indices = shuffle(data.indices);
   cursor  = 0;
-  if (indices.length > 0) { showImage(indices[cursor]); preloadNext(); }
+  if (indices.length > 0) showCurrent();
   updateCounter();
 }
 
 // ============================================================
 //  画像表示
 // ============================================================
-function showImage(index) {
-  front.img.src = `/api/image/${index}?t=${Date.now()}`;
+// 表示中の枠を一番上にして、先読みの枠を順にその下へ重ねる
+function stackSlots() {
+  slots.forEach((slot, n) => { slot.el.style.zIndex = slots.length - n; });
 }
-function preloadNext() {
+
+// 画像を読み込み、デコードまで済ませてから枠に入れる（タップしてからデコードすると、その分だけ反応が遅れる）。
+// 次の画像を優先するため、ひとつ手前の枠（after）が終わってから読み込み始める。
+// 読み込みに失敗した画像（別の端末で削除済みなど）も、切り替えが止まらないように終わったものとして扱う。
+function loadSlot(slot, url, after = Promise.resolve()) {
+  slot.url = url;
+  slot.ready = after.then(async () => {
+    if (slot.url !== url) return;  // 順番を待っている間に別の画像を割り当てられた
+    const img = new Image();
+    img.alt = "";
+    img.src = url;
+    try { await img.decode(); } catch (e) { /* 何もしない */ }
+    if (slot.url === url) slot.el.replaceChildren(img);
+  });
+}
+
+// cursor から n 枚先の画像を、n 番目の枠に先読みする
+function preload(n) {
   if (indices.length < 2) return;
-  back.img.src = `/api/image/${indices[(cursor + 1) % indices.length]}`;
+  loadSlot(slots[n], `/api/image/${indices[(cursor + n) % indices.length]}`, slots[n - 1].ready);
+}
+
+// cursor の画像を表示し、続きを先読みし直す
+function showCurrent() {
+  loadSlot(slots[0], `/api/image/${indices[cursor]}?t=${Date.now()}`);
+  for (let n = 1; n < slots.length; n++) preload(n);
 }
 
 // 進行中の切り替えをやめ、表示中の枠だけが見える状態に戻す
 function cancelTransition() {
   transitionId++;
   clearTimeout(fadeTimer);
-  back.slot.classList.remove("entering");
+  slots[0].el.classList.remove("leaving");
   isTransiting = false;
 }
 
@@ -470,19 +500,19 @@ async function nextImage() {
   if (isTransiting || indices.length < 2) return;
   isTransiting = true;
   const id = transitionId;
-  // 先読みが終わっていないとき（遅いサーバー・大きな画像）は、表示できる状態になるまで待ってからフェードする。
-  // 読み込みに失敗した画像（別の端末で削除済みなど）も、止まらないようにそのまま進める。
-  try { await back.img.decode(); } catch (e) { /* 何もしない */ }
+  // 普段は先読みが済んでいるのですぐ進む。済んでいないとき（遅いサーバー・大きな画像・連続タップ）だけ待つ。
+  await slots[1].ready;
   if (id !== transitionId) return;  // 待っている間に再読込・削除で表示し直された
 
   cursor = (cursor + 1) % indices.length;
   updateCounter();
-  back.slot.classList.add("entering");
+  slots[0].el.classList.add("leaving");
   fadeTimer = setTimeout(() => {
-    front.slot.classList.remove("front");
-    back.slot.classList.replace("entering", "front");
-    [front, back] = [back, front];
-    preloadNext();
+    const shown = slots.shift();
+    slots.push(shown);
+    stackSlots();
+    shown.el.classList.remove("leaving");
+    preload(slots.length - 1);
     isTransiting = false;
   }, FADE_MS);
 }
@@ -539,13 +569,11 @@ async function deleteCurrent() {
   const pos = indices.indexOf(index);
   if (pos !== -1) indices.splice(pos, 1);
   if (indices.length === 0) {
-    front.img.removeAttribute("src");
-    back.img.removeAttribute("src");
+    slots.forEach(slot => { slot.url = ""; slot.el.replaceChildren(); });
     cursor = 0;
   } else {
     cursor = (pos === -1 ? cursor : pos) % indices.length;
-    showImage(indices[cursor]);
-    preloadNext();
+    showCurrent();
   }
   updateCounter();
   toast("ゴミ箱へ移動しました");
