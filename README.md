@@ -71,7 +71,7 @@ Windowsファイアウォールで許可が必要な場合は、信頼できる�
 
 ## 表示を速くする（WebP への変換）
 
-PNG は画質を落とさない形式のため、1枚が数MBになり、閲覧端末への転送に時間がかかります。サーバーは PNG・BMP を WebP に変換した軽い画像を `data/preview/` に保存し、閲覧端末にはそちらを送ります。元の画像は変更しません。
+PNG は画質を落とさない形式のため、1枚が数MBになり、閲覧端末への転送に時間がかかります。サーバーは PNG・BMP を WebP に変換した軽い画像を保存し（保存先は「[変換した画像の保存先](#変換した画像の保存先)」）、閲覧端末にはそちらを送ります。元の画像は変更しません。
 
 ### まとめて変換する
 
@@ -96,18 +96,32 @@ PNG は画質を落とさない形式のため、1枚が数MBになり、閲覧�
 | 設定 | 初期値 | 内容 |
 | --- | --- | --- |
 | `VIEWER_PREVIEW_FORMAT` | `webp` | 変換先の形式。`webp` か `jpeg`。空にすると変換しない |
-| `VIEWER_PREVIEW_QUALITY` | `85` | 画質（1〜100）。大きいほどきれいで、ファイルも大きい |
-| `VIEWER_PREVIEW_DIR` | `data/preview` | 変換した画像の保存先（`VIEWER_DATA_DIR` の下） |
+| `VIEWER_PREVIEW_QUALITY` | `85` | 画質（1〜100）。大きいほどきれいで、ファイルも大きい。空にするとサーバーが起動しないため、数値を書く |
+| `VIEWER_PREVIEW_DIR` | `VIEWER_DATA_DIR` の下の `preview` | 変換した画像の保存先。空にすると初期値 |
 
 - WebP は JPEG より小さくなりやすい一方、変換には数倍の時間がかかります。変換を早く終わらせたい場合は `jpeg` にしてください。
 - 透明な部分がある画像は、WebP では透明のまま、JPEG では黒い背景（ビュアーの背景色）に重ねて保存します。
 - JPEG・WebP・AVIF の画像はすでに圧縮されているため変換しません。GIF もアニメーションが止まるため変換しません。変換しても小さくならなかった画像は、元の画像を送ります。
 
+### 変換した画像の保存先
+
+`VIEWER_PREVIEW_DIR` が空のときは、`VIEWER_DATA_DIR` の下の `preview` に保存します。`server.py` を `C:\Users\<名前>\local-image-viewer` に置いた場合の例です。
+
+| `.env` の設定 | 保存先 |
+| --- | --- |
+| `VIEWER_DATA_DIR=data`（`.env.example` のまま。行が無い場合も同じ）、`VIEWER_PREVIEW_DIR` は空 | `C:\Users\<名前>\local-image-viewer\data\preview` |
+| `VIEWER_DATA_DIR=D:\viewer-data`、`VIEWER_PREVIEW_DIR` は空 | `D:\viewer-data\preview` |
+| `VIEWER_PREVIEW_DIR=D:\preview` | `D:\preview` |
+
+- 保存先のフォルダは、サーバーか `convert.py` を起動したときに作成します。
+- 実際の保存先は、サーバーの起動時と `convert.py` の実行時に「表示用の画像: WEBP（画質85）に変換して `<保存先>` に保存」と表示します。
+- `~` はホームフォルダに置き換わり、相対パスは `server.py` のあるフォルダが基準です。`VIEWER_DATA_DIR` を空にすると `server.py` のあるフォルダそのものになり、変換した画像は `server.py` と同じ階層の `preview` に保存されます。
+- 変換した画像は1枚あたり元の画像より小さくなりますが、画像が多いと合計で数GB以上になります。`convert.py --estimate` で保存先のドライブの空き容量を確認し、足りなければ `VIEWER_PREVIEW_DIR` に空きの多いドライブを指定してください。Raspberry Pi で USB ドライブに置く例は「[Raspberry Piで動かす](#raspberry-piで動かす)」を参照してください。
+
 ### 変換した画像の管理
 
 - 形式・画質を変えたときや、元の画像を差し替えたときは、別の画像として作り直します。古い画像は `convert.py --clean` で消せます（選択中のフォルダの画像に当たらない変換済みの画像を消します）。選択中のフォルダが1つでも見つからない場合は、USBドライブが外れているときなどに全部消してしまわないよう、何も消しません。
 - ビュアーで画像を削除すると、変換した画像も消えます。
-- 変換した画像は1枚あたり元の画像より小さくなりますが、画像が多いと合計で数GB以上になります。保存先のドライブの空き容量を確認してください。
 
 ## Nightdropからの画像受信
 
@@ -125,7 +139,7 @@ Androidアプリ「Nightdrop」から送られた画像を、送信の単位（�
 | --- | --- | --- |
 | `VIEWER_UPLOAD_TOKEN` | なし | 共有トークン |
 | `VIEWER_LIBRARY_DIR` | `~/Pictures/Nightdrop` | 受信画像の保存先（受信フォルダ） |
-| `VIEWER_DATA_DIR` | `data` | 重複判定DB（`nightdrop.db`）と受信ログ（`upload.log`）の保存先 |
+| `VIEWER_DATA_DIR` | `data` | 重複判定DB（`nightdrop.db`）、受信ログ（`upload.log`）、変換した画像（`preview`）の保存先 |
 | `VIEWER_MAX_UPLOAD_MB` | `50` | 1枚あたりの上限サイズ |
 | `VIEWER_HOST` / `VIEWER_PORT` | `0.0.0.0` / `5000` | 待ち受けアドレスとポート |
 
