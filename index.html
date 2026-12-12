@@ -142,9 +142,10 @@ body {
 }
 @keyframes spin { to { transform: rotate(360deg); } }
 
-/* 画像を待っている間に出すくるくる。明るい画像の上でも見えるよう、暗い丸の上に出す */
+/* 画像を待っている間に出すくるくる。明るい画像の上でも見えるよう、暗い丸の上に出す。
+   丸の中心を left / top に合わせる。left / top は JS がタップした位置にする（タップでなければ画面の真ん中のまま） */
 #waiting {
-  position: fixed; inset: 0; margin: auto;
+  position: fixed; left: 50%; top: 50%; translate: -50% -50%;
   width: 64px; height: 64px; border-radius: 50%;
   display: flex; align-items: center; justify-content: center;
   background: rgba(0,0,0,.5);
@@ -494,6 +495,14 @@ function updateWaiting() {
   waiting.classList.toggle("visible", pending || !visibleSlot().done);
 }
 
+// くるくるをタップした位置 point（{x, y}）に、画面からはみ出さないように出す。point がなければ画面の真ん中に出す
+function placeWaiting(point) {
+  const r = waiting.offsetWidth / 2;
+  const clamp = (v, size) => Math.min(Math.max(v, r), size - r);
+  waiting.style.left = point ? `${clamp(point.x, innerWidth)}px` : "";
+  waiting.style.top  = point ? `${clamp(point.y, innerHeight)}px` : "";
+}
+
 // 次の画像を待っている間のタップにも、受け付けたことが分かるようにくるくるを弾ませる
 function bumpWaiting() {
   waiting.animate([{transform: "scale(1)"}, {transform: "scale(1.25)"}, {transform: "scale(1)"}],
@@ -571,6 +580,7 @@ function showCurrent() {
   loadSlot(slots[first], indices[cursor], undefined, `?t=${Date.now()}`);
   for (let n = first + 1; n < slots.length; n++) preload(n);
   pending = keep;
+  placeWaiting();
   updateWaiting();
 }
 
@@ -588,12 +598,14 @@ function cancelTransition() {
 // 次の画像が届いていれば、すぐにフェードで切り替える。
 // 届いていなければ今の画像を見せたままくるくるを出し、届いたところで切り替える。
 // 待っている間のタップは、反応だけ返して数えない（途中まで届いた画像を捨てて、待ち時間が延びないように）。
-function nextImage() {
+// point は画像をタップ・スワイプした位置で、くるくるをそこに出す（ボタン・自動再生のときはなし）。
+function nextImage(point) {
   if (indices.length < 2) return;
-  if (pending) { bumpWaiting(); return; }
+  if (pending) { placeWaiting(point); bumpWaiting(); return; }
   if (fading) finishFade();  // フェード中に次へ進んだら、そのフェードは終わらせる
   if (slots[1].done) { startFade(); return; }
   pending = true;
+  placeWaiting(point);
   updateWaiting();
   bumpWaiting();
 }
@@ -718,7 +730,7 @@ function hideUI() {
 document.getElementById("viewer").addEventListener("click", e => {
   if (e.target.closest("#ui") || e.target.closest("#menu-toggle")) return;
   if (uiVisible) { hideUI(); return; }
-  nextImage();
+  nextImage({x: e.clientX, y: e.clientY});
 });
 
 // コンテキストメニュー抑制（Androidでの長押し対策）
@@ -733,11 +745,12 @@ document.addEventListener("touchstart", e => {
 }, {passive: true});
 document.addEventListener("touchend", e => {
   if (e.target.closest("#modal-overlay") || e.target.closest("#ui") || e.target.closest("#menu-toggle")) return;
-  const dx = e.changedTouches[0].clientX - tx;
-  const dy = e.changedTouches[0].clientY - ty;
+  const {clientX, clientY} = e.changedTouches[0];
+  const dx = clientX - tx;
+  const dy = clientY - ty;
   if (Math.abs(dx) > 30 && Math.abs(dx) > Math.abs(dy) * 2) {
     if (uiVisible) { hideUI(); return; }
-    nextImage();
+    nextImage({x: clientX, y: clientY});  // くるくるは指を離した位置に出す
   }
 }, {passive: true});
 
