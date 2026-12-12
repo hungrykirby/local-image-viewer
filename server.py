@@ -5,55 +5,25 @@ iPad/Android画像ビュアー サーバー v4
   2. .env.example を .env にコピーし、VIEWER_UPLOAD_TOKEN を設定（Nightdropから受信する場合）
   3. python server.py
   4. ブラウザで http://<PCのIPアドレス>:5000 を開く
+  5. （任意）python convert.py で、表示用の軽い画像をまとめて作っておく
 """
 
 import hmac
-import json
 import os
 import threading
 
 from flask import Flask, abort, jsonify, request, send_file
 from werkzeug.exceptions import BadRequest, RequestEntityTooLarge
 
+from config import (
+    DATA_DIR, HOST, IMAGE_EXTENSIONS, LIBRARY_DIR, MAX_UPLOAD_BYTES, PORT,
+    PREVIEW_DIR, PREVIEW_FORMAT, PREVIEW_QUALITY, UPLOAD_TOKEN,
+    load_folders, save_folders, scan_images,
+)
+from preview import Previews
 from receiver import STATUS_HTTP, Receiver, UploadError, is_within
 
-APP_DIR = os.path.dirname(os.path.abspath(__file__))
-
-
-# ============================================================
-#  設定（.env → 環境変数。環境変数が優先）
-# ============================================================
-
-def load_dotenv(path):
-    if not os.path.isfile(path):
-        return
-    with open(path, encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            key, value = line.split("=", 1)
-            os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
-
-
-def resolve_dir(value):
-    """~ をホームフォルダに展開し、相対パスは server.py のあるフォルダ基準で解決する。"""
-    return os.path.abspath(os.path.join(APP_DIR, os.path.expanduser(value)))
-
-
-load_dotenv(os.path.join(APP_DIR, ".env"))
-
-HOST              = os.environ.get("VIEWER_HOST", "0.0.0.0")
-PORT              = int(os.environ.get("VIEWER_PORT", "5000"))
-UPLOAD_TOKEN      = os.environ.get("VIEWER_UPLOAD_TOKEN", "")
-# Windows は C:\Users\<名前>\Pictures\Nightdrop、Raspberry Pi は /home/<ユーザー>/Pictures/Nightdrop
-LIBRARY_DIR       = resolve_dir(os.environ.get("VIEWER_LIBRARY_DIR", os.path.join("~", "Pictures", "Nightdrop")))
-DATA_DIR          = resolve_dir(os.environ.get("VIEWER_DATA_DIR", "data"))
-MAX_UPLOAD_BYTES  = int(os.environ.get("VIEWER_MAX_UPLOAD_MB", "50")) * 1024 * 1024
 FORM_OVERHEAD_BYTES = 64 * 1024  # バッチ名・ハッシュ値などファイル以外の送信内容の分
-
-FOLDERS_JSON = os.path.join(APP_DIR, "folders.json")
-IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".avif"}
 LIBRARY_LABEL = "受信フォルダ（Nightdrop）"
 
 # プロジェクト全体を公開せず、必要なファイルだけを明示的に配信する。
@@ -61,6 +31,7 @@ app = Flask(__name__, static_folder=None)
 app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_BYTES + FORM_OVERHEAD_BYTES
 
 receiver = Receiver(LIBRARY_DIR, DATA_DIR, MAX_UPLOAD_BYTES, IMAGE_EXTENSIONS)
+previews = Previews(PREVIEW_DIR, PREVIEW_FORMAT, PREVIEW_QUALITY)
 
 # 画像はインデックスで指定する。削除した画像は None にしてインデックスをずらさない。
 IMAGE_LIST = []
@@ -68,43 +39,8 @@ IMAGE_LOCK = threading.Lock()
 
 
 # ============================================================
-#  フォルダ設定
+#  画像スキャン（フォルダ設定・スキャン自体は config.py）
 # ============================================================
-
-def load_folders():
-    if os.path.isfile(FOLDERS_JSON):
-        try:
-            with open(FOLDERS_JSON, encoding="utf-8") as f:
-                return json.load(f).get("folders", [])
-        except Exception:
-            pass
-    return []
-
-
-def save_folders(folders):
-    with open(FOLDERS_JSON, "w", encoding="utf-8") as f:
-        json.dump({"folders": folders}, f, ensure_ascii=False, indent=2)
-
-
-# ============================================================
-#  画像スキャン
-# ============================================================
-
-def scan_images(folders):
-    images = []
-    for folder in folders:
-        if not os.path.isdir(folder):
-            print(f"[警告] フォルダが見つかりません: {folder}")
-            continue
-        for root, dirs, files in os.walk(folder):
-            # .trash（削除済み）や .incoming（受信途中）は表示しない
-            dirs[:] = [d for d in dirs if not d.startswith(".")]
-            for file in files:
-                if os.path.splitext(file)[1].lower() in IMAGE_EXTENSIONS:
-                    images.append(os.path.join(root, file))
-    print(f"[INFO] 画像ファイル数: {len(images)}")
-    return images
-
 
 def rescan(folders):
     global IMAGE_LIST
@@ -152,7 +88,9 @@ def api_image(index):
         path = IMAGE_LIST[index] if 0 <= index < len(IMAGE_LIST) else None
     if path is None or not os.path.isfile(path):
         abort(404)
-    return send_file(path)
+    # 表示用に変換した軽い画像があればそちらを返す（なければ元の画像を返し、裏で変換する）
+    file, mimetype = previews.lookup(path)
+    return send_file(file, mimetype=mimetype)
 
 
 @app.route("/api/image/<int:index>/delete", methods=["POST"])
@@ -161,7 +99,9 @@ def api_delete_image(index):
         path = IMAGE_LIST[index] if 0 <= index < len(IMAGE_LIST) else None
     if path is None or not os.path.isfile(path):
         abort(404)
+    preview = previews.path_for(path)  # 移動するとパスが変わるため、移動する前に求める
     dest, sha256 = receiver.trash(path)
+    previews.remove(preview)
     with IMAGE_LOCK:
         if index < len(IMAGE_LIST) and IMAGE_LIST[index] == path:
             IMAGE_LIST[index] = None
@@ -332,6 +272,7 @@ if __name__ == "__main__":
     print("画像ビュアー サーバー v4 起動中...")
     print(f"画像枚数: {len(IMAGE_LIST)}")
     print(f"受信フォルダ: {LIBRARY_DIR}")
+    print(f"表示用の画像: {previews.describe()}")
     if not UPLOAD_TOKEN:
         print("※VIEWER_UPLOAD_TOKEN が未設定のため、Nightdropからの受信は無効です")
     print("ブラウザで以下のURLを開いてください:")
