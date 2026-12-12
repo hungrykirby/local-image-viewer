@@ -158,18 +158,10 @@ class Previews:
         dest = self.path_for(source)
         if dest is None or os.path.exists(dest):
             return False
-        pil_format = FORMATS[self.fmt][0]
         # 書き終わるまで別の名前にしておき、書きかけのファイルを返さないようにする
         tmp = f"{dest}.{uuid.uuid4().hex}{TMP_SUFFIX}"
         try:
-            with Image.open(source) as im:
-                options = {"quality": self.quality}
-                if im.mode in ICC_MODES and im.info.get("icc_profile"):
-                    options["icc_profile"] = im.info["icc_profile"]
-                if pil_format == "JPEG":
-                    options["optimize"] = True
-                # 向きの情報（EXIF）は保存しないので、先に画像そのものを回しておく
-                self._flatten(ImageOps.exif_transpose(im)).save(tmp, pil_format, **options)
+            self.encode(source, tmp)
             try:
                 os.replace(tmp, dest)
             except OSError:
@@ -180,6 +172,18 @@ class Previews:
             if os.path.exists(tmp):
                 os.remove(tmp)
         return True
+
+    def encode(self, source, fp):
+        """source を変換して fp（ファイル名か、書き込めるファイルオブジェクト）に書く。"""
+        pil_format = FORMATS[self.fmt][0]
+        with Image.open(source) as im:
+            options = {"quality": self.quality}
+            if im.mode in ICC_MODES and im.info.get("icc_profile"):
+                options["icc_profile"] = im.info["icc_profile"]
+            if pil_format == "JPEG":
+                options["optimize"] = True
+            # 向きの情報（EXIF）は保存しないので、先に画像そのものを回しておく
+            self._flatten(ImageOps.exif_transpose(im)).save(fp, pil_format, **options)
 
     def _flatten(self, im):
         """保存する形式で扱える色の形にする。透明な部分がなければ透明度の情報は捨てる。"""

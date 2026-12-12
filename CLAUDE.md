@@ -16,7 +16,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe server.py   # http://127.0.0.1:5000 (binds 0.0.0.0:5000)
 ```
 
-On macOS/Linux: `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt && .venv/bin/python server.py`. `server.py` uses waitress if importable, else Flask's dev server. `python convert.py [--clean] [--workers N]` batch-converts previews (see Architecture); it can run while the server is running.
+On macOS/Linux: `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt && .venv/bin/python server.py`. `server.py` uses waitress if importable, else Flask's dev server. `python convert.py [--estimate] [--force] [--clean] [--workers N]` batch-converts previews (see Architecture); it can run while the server is running. Before converting it prints the free space of the preview dir's drive and the space needed (ratio from existing previews if there are at least `ESTIMATE_SAMPLE`, else from encoding that many random images in memory), and refuses to start if it will not fit unless `--force`; `--estimate` stops after printing.
 
 Config comes from `.env` next to `server.py`, loaded by `config.py` (see `.env.example`; real env vars take precedence): `VIEWER_UPLOAD_TOKEN`, `VIEWER_LIBRARY_DIR`, `VIEWER_DATA_DIR`, `VIEWER_MAX_UPLOAD_MB`, `VIEWER_HOST`, `VIEWER_PORT`, `VIEWER_PREVIEW_FORMAT` (`webp` default / `jpeg` / empty = off), `VIEWER_PREVIEW_QUALITY` (85), `VIEWER_PREVIEW_DIR` (default `<data dir>/preview`). The upload endpoints return 503 if the token is unset. The receive folder (`VIEWER_LIBRARY_DIR`, called `LIBRARY_DIR` / "library" in code) defaults to `~/Pictures/Nightdrop`, outside the repo; `~` is expanded and relative paths resolve against the `server.py` folder.
 
