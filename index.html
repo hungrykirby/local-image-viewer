@@ -30,11 +30,14 @@ body {
   position: relative;
   width: 100%; height: 100%;
   display: flex; align-items: center; justify-content: center;
+  /* 枠の重ね順（z-index）をこの中だけで完結させ、#waiting などを枠の数に関係なく上に出す */
+  isolation: isolate;
 }
 
 /* 枠を重ねて使う。一番上が表示中で、その下に次・その次の画像を先に描いておく（重ね順は JS が決める）。
    次へ進むときは一番上の枠に .leaving を付けてフェードアウトし、下の枠を見せる。
-   下の枠は描き終わっているので、タップした瞬間に切り替えを始められる。
+   下の枠に画像が届いていれば描き終わっているので、すぐに切り替わる。
+   届いていなければ下の枠は黒いままで、届いたところで画像をフェードインする（.arriving）。
    画像を別の枠へコピーしないので、切り替えの最後に読み込み・デコードし直すことがない。 */
 .img-slot {
   position: absolute;
@@ -53,6 +56,8 @@ body {
   -webkit-user-drag: none;
   pointer-events: none;
 }
+.img-slot img.arriving { animation: arrive var(--fade-ms) ease; }
+@keyframes arrive { from { opacity: 0; } }
 
 /* ============================================================
    常時表示のメニューボタン（右上）
@@ -135,6 +140,16 @@ body {
   animation: spin .8s linear infinite;
 }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+/* 見ている画像がまだ届いていないときに出すくるくる。すぐ届くときに一瞬だけ出ないよう、少し遅らせて出す */
+#waiting {
+  position: fixed; inset: 0; margin: auto;
+  z-index: 1;
+  pointer-events: none;
+  opacity: 0; transition: opacity .2s;
+  animation-play-state: paused;
+}
+#waiting.visible { opacity: 1; transition-delay: .3s; animation-play-state: running; }
 
 /* ============================================================
    トースト
@@ -360,6 +375,7 @@ body {
   <div class="img-slot"></div>
   <div class="img-slot"></div>
 </div>
+<div id="waiting" class="spinner"></div>
 
 <!-- トースト -->
 <div id="toast"></div>
@@ -392,16 +408,17 @@ document.documentElement.style.setProperty("--fade-ms", `${FADE_MS}ms`);
 let indices      = [];
 let cursor       = 0;
 let slideTimer   = null;
-let isTransiting = false;
 let uiVisible    = false;
+let fading       = null;  // フェードアウト中の枠（フェード中でなければ null）
 let fadeTimer    = null;
-// 再読込・削除で表示し直したとき、途中の切り替えを打ち切るための番号
-let transitionId = 0;
 
 // slots[0] が表示中の枠、slots[1] 以降が次・その次の画像を先読みする枠。次へ進むたびに先頭を末尾へ回す。
-// ready は、その枠の画像が表示できる状態（読み込みとデコードが済んだ状態）になったら終わる Promise。
+// done   : その枠の画像がデコードまで済んで枠に入ったか（読み込みに失敗して待つものがない場合も true）
+// loaded : その枠の画像のダウンロードが終わったら終わる Promise（後ろの枠はこれを待ってからダウンロードする）
+// ready  : done になったら終わる Promise
+// ctrl   : 読み込みを打ち切るための AbortController
 const slots = [...document.querySelectorAll(".img-slot")].map(el => ({
-  el, url: "", ready: Promise.resolve(),
+  el, url: "", done: true, ctrl: null, loaded: Promise.resolve(), ready: Promise.resolve(),
 }));
 stackSlots();
 
@@ -409,6 +426,7 @@ const counter     = document.getElementById("counter");
 const btnSlide    = document.getElementById("btn-slide");
 const ui          = document.getElementById("ui");
 const menuToggle  = document.getElementById("menu-toggle");
+const waiting     = document.getElementById("waiting");
 
 // ============================================================
 //  初期化
@@ -458,25 +476,68 @@ function stackSlots() {
   slots.forEach((slot, n) => { slot.el.style.zIndex = slots.length - n; });
 }
 
-// 画像を読み込み、デコードまで済ませてから枠に入れる（タップしてからデコードすると、その分だけ反応が遅れる）。
-// 次の画像を優先するため、ひとつ手前の枠（after）が終わってから読み込み始める。
-// 読み込みに失敗した画像（別の端末で削除済みなど）も、切り替えが止まらないように終わったものとして扱う。
+// 画面に見えている枠（フェード中なら、これから見える枠）
+function visibleSlot() {
+  return fading ? slots[1] : slots[0];
+}
+
+// 見えている枠の画像がまだ届いていなければ、くるくるを出す
+function updateWaiting() {
+  waiting.classList.toggle("visible", !visibleSlot().done);
+}
+
+// 枠の画像を差し替える（img が null なら空にする）
+function setImage(slot, img) {
+  const old = slot.el.querySelector("img");
+  if (old) URL.revokeObjectURL(old.src);
+  // 見えている枠に後から届いた画像は、黒い画面からフェードインで出す
+  if (img && slot === visibleSlot()) img.classList.add("arriving");
+  slot.el.replaceChildren(...(img ? [img] : []));
+}
+
+// 枠に画像を割り当てる（url が空なら枠を空にする）。
+// 前の画像はすぐ消す（届く前にタップで見せたとき、前の画像が出ないように）。読み込み中だったものは打ち切る。
+// ダウンロードはひとつ手前の枠のダウンロード（after）が終わってから始め、先に見る画像に回線を譲る。
+// デコードまで済ませてから枠に入れる（タップしてからデコードすると、その分だけ反応が遅れる）。
 function loadSlot(slot, url, after = Promise.resolve()) {
-  slot.url = url;
-  slot.ready = after.then(async () => {
-    if (slot.url !== url) return;  // 順番を待っている間に別の画像を割り当てられた
-    const img = new Image();
-    img.alt = "";
-    img.src = url;
-    try { await img.decode(); } catch (e) { /* 何もしない */ }
-    if (slot.url === url) slot.el.replaceChildren(img);
-  });
+  slot.ctrl?.abort();
+  const ctrl = slot.ctrl = new AbortController();
+  slot.url  = url;
+  slot.done = !url;
+  setImage(slot, null);
+  updateWaiting();
+  if (!url) { slot.loaded = slot.ready = Promise.resolve(); return; }
+
+  let downloaded;
+  slot.loaded = new Promise(resolve => { downloaded = resolve; });
+  const aborted = new Promise(resolve => ctrl.signal.addEventListener("abort", resolve, {once: true}));
+  slot.ready = (async () => {
+    try {
+      await Promise.race([after, aborted]);
+      const res = await fetch(url, {signal: ctrl.signal});
+      if (!res.ok) return;  // 別の端末で削除済みなど
+      const blob = await res.blob();
+      downloaded();
+      const img = new Image();
+      img.alt = "";
+      img.src = URL.createObjectURL(blob);
+      try { await img.decode(); } catch (e) { /* 表示はブラウザに任せる */ }
+      if (ctrl.signal.aborted) { URL.revokeObjectURL(img.src); return; }
+      setImage(slot, img);
+    } catch (e) {
+      // 打ち切った、または通信エラー
+    } finally {
+      downloaded();
+      // 読み込みに失敗した画像も、くるくるを出し続けないよう終わったものとして扱う
+      if (!ctrl.signal.aborted) { slot.done = true; updateWaiting(); }
+    }
+  })();
 }
 
 // cursor から n 枚先の画像を、n 番目の枠に先読みする
 function preload(n) {
-  if (indices.length < 2) return;
-  loadSlot(slots[n], `/api/image/${indices[(cursor + n) % indices.length]}`, slots[n - 1].ready);
+  if (indices.length < 2) { loadSlot(slots[n], ""); return; }
+  loadSlot(slots[n], `/api/image/${indices[(cursor + n) % indices.length]}`, slots[n - 1].loaded);
 }
 
 // cursor の画像を表示し、続きを先読みし直す
@@ -485,36 +546,45 @@ function showCurrent() {
   for (let n = 1; n < slots.length; n++) preload(n);
 }
 
-// 進行中の切り替えをやめ、表示中の枠だけが見える状態に戻す
+// 進行中のフェードをやめ、表示中の枠だけが見える状態に戻す
 function cancelTransition() {
-  transitionId++;
   clearTimeout(fadeTimer);
-  slots[0].el.classList.remove("leaving");
-  isTransiting = false;
+  fading?.el.classList.remove("leaving");
+  fading = null;
 }
 
 // ============================================================
 //  次の画像
 // ============================================================
-async function nextImage() {
-  if (isTransiting || indices.length < 2) return;
-  isTransiting = true;
-  const id = transitionId;
-  // 普段は先読みが済んでいるのですぐ進む。済んでいないとき（遅いサーバー・大きな画像・連続タップ）だけ待つ。
-  await slots[1].ready;
-  if (id !== transitionId) return;  // 待っている間に再読込・削除で表示し直された
-
+// タップにはいつもすぐ反応する。次の画像が届いていればそのまま切り替わり、
+// 届いていなければ黒い画面にくるくるを出して、届いたところでフェードインする。
+function nextImage() {
+  if (indices.length < 2) return;
+  if (fading) finishFade();  // フェード中に次へ進んだら、そのフェードは終わらせる
   cursor = (cursor + 1) % indices.length;
   updateCounter();
-  slots[0].el.classList.add("leaving");
-  fadeTimer = setTimeout(() => {
-    const shown = slots.shift();
-    slots.push(shown);
-    stackSlots();
-    shown.el.classList.remove("leaving");
-    preload(slots.length - 1);
-    isTransiting = false;
-  }, FADE_MS);
+  fading = slots[0];
+  // 届く前に飛ばした画像は読み込みを打ち切り、次の画像に回線を譲る
+  if (!fading.done) loadSlot(fading, "");
+  fading.el.classList.add("leaving");
+  fadeTimer = setTimeout(finishFade, FADE_MS);
+  updateWaiting();
+}
+
+// フェードし終わった枠を末尾へ回し、そこへ先の画像を先読みする
+function finishFade() {
+  clearTimeout(fadeTimer);
+  const shown = slots.shift();
+  slots.push(shown);
+  fading = null;
+  stackSlots();
+  shown.el.classList.remove("leaving");
+  preload(slots.length - 1);
+}
+
+// 自動再生は画像を飛ばさないよう、次の画像が届いてから進む（届いていない回は見送る）
+function autoNext() {
+  if (!fading && slots[1].done) nextImage();
 }
 
 function updateCounter() {
@@ -532,7 +602,7 @@ function toggleSlideshow() {
     toast("スライドショー停止");
   } else {
     const sec = parseFloat(document.getElementById("interval-input").value) || 1.3;
-    slideTimer = setInterval(nextImage, Math.max(300, sec * 1000));
+    slideTimer = setInterval(autoNext, Math.max(300, sec * 1000));
     btnSlide.classList.add("active");
     btnSlide.textContent = "⏹ 停止";
     toast("スライドショー開始");
@@ -557,7 +627,7 @@ async function doRescan() {
 //  削除（サーバー側のゴミ箱フォルダへ移動）
 // ============================================================
 async function deleteCurrent() {
-  if (isTransiting || indices.length === 0) return;
+  if (indices.length === 0) return;
   const index = indices[cursor];
   if (!confirm("この画像を削除しますか？（ゴミ箱フォルダへ移動します）")) return;
   const res = await fetch(`/api/image/${index}/delete`, {method: "POST"});
@@ -569,7 +639,7 @@ async function deleteCurrent() {
   const pos = indices.indexOf(index);
   if (pos !== -1) indices.splice(pos, 1);
   if (indices.length === 0) {
-    slots.forEach(slot => { slot.url = ""; slot.el.replaceChildren(); });
+    slots.forEach(slot => loadSlot(slot, ""));
     cursor = 0;
   } else {
     cursor = (pos === -1 ? cursor : pos) % indices.length;
