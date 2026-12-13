@@ -11,6 +11,7 @@ iPad/Android画像ビュアー サーバー v4
 import hmac
 import os
 import threading
+import time
 
 from flask import Flask, abort, jsonify, request, send_file
 from werkzeug.exceptions import BadRequest, RequestEntityTooLarge
@@ -25,6 +26,7 @@ from receiver import STATUS_HTTP, Receiver, UploadError, is_within
 
 FORM_OVERHEAD_BYTES = 64 * 1024  # バッチ名・ハッシュ値などファイル以外の送信内容の分
 LIBRARY_LABEL = "受信フォルダ（Nightdrop）"
+MB = 1024 * 1024
 
 # プロジェクト全体を公開せず、必要なファイルだけを明示的に配信する。
 app = Flask(__name__, static_folder=None)
@@ -89,8 +91,29 @@ def api_image(index):
     if path is None or not os.path.isfile(path):
         abort(404)
     # 表示用に変換した軽い画像があればそちらを返す（なければ元の画像を返し、裏で変換する）
-    file, mimetype = previews.lookup(path)
-    return send_file(file, mimetype=mimetype)
+    file, mimetype, served = previews.lookup(path)
+    response = send_file(file, mimetype=mimetype)
+    log_image(index, path, file, served, response.status_code)
+    return response
+
+
+def describe_file(path):
+    """ログ用に「WEBP 0.9MB」の形で、ファイルの形式とサイズを返す。"""
+    ext = os.path.splitext(path)[1].lstrip(".").upper()
+    try:
+        return f"{ext} {os.path.getsize(path) / MB:.1f}MB"
+    except OSError:
+        return ext
+
+
+def log_image(index, source, file, served, status_code):
+    """送った画像が変換済みかどうかを、1枚ごとにコンソールに出す。"""
+    line = f"[画像] {time.strftime('%H:%M:%S')} #{index} {served} {describe_file(file)}"
+    if file != source:
+        line += f"（元の画像 {describe_file(source)}）"
+    if status_code == 304:
+        line += " 304（ブラウザが手元に持っている画像を使う）"
+    print(f"{line}  {request.remote_addr}  {os.path.basename(source)}", flush=True)
 
 
 @app.route("/api/image/<int:index>/delete", methods=["POST"])

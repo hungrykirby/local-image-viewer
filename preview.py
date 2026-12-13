@@ -38,6 +38,14 @@ _EXTS = "|".join(re.escape(ext) for _, ext, _ in FORMATS.values())
 PREVIEW_NAME = re.compile(rf"[0-9a-f]{{{KEY_LENGTH}}}(?:{_EXTS})")
 TMP_NAME = re.compile(rf"[0-9a-f]{{{KEY_LENGTH}}}(?:{_EXTS})\.[0-9a-f]{{32}}{re.escape(TMP_SUFFIX)}")
 
+# lookup が返す、どちらの画像を送るかとその理由（サーバーのログに出す）
+SERVED_PREVIEW     = "変換済み"
+SERVED_PENDING     = "未変換（裏で変換します）"
+SERVED_NOT_SMALLER = "元の画像（変換しても小さくならない）"
+SERVED_SKIPPED     = "元の画像（変換しない形式）"
+SERVED_DISABLED    = "元の画像（変換が無効。理由はサーバー起動時の表示）"
+SERVED_UNREADABLE  = "元の画像（読み取れない）"
+
 
 class Previews:
     def __init__(self, directory, fmt, quality):
@@ -112,22 +120,24 @@ class Previews:
     # ---------- 配信 ----------
 
     def lookup(self, source):
-        """ビュアーに返すファイルと Content-Type（None ならファイル名から決める）。
+        """ビュアーに返すファイル、Content-Type（None ならファイル名から決める）、どちらを送るか（SERVED_*）。
         変換済みで元の画像より小さければそちらを返す。変換済みがなければ元の画像を返し、裏で変換を始める。"""
+        if not self.enabled:
+            return source, None, SERVED_DISABLED
+        if os.path.splitext(source)[1].lower() not in SOURCE_EXTENSIONS:
+            return source, None, SERVED_SKIPPED
         try:
             st = os.stat(source)
         except OSError:
-            return source, None
+            return source, None, SERVED_UNREADABLE
         dest = self.path_for(source, st)
-        if dest is None:
-            return source, None
         try:
             if os.path.getsize(dest) < st.st_size:
-                return dest, FORMATS[self.fmt][2]
-            return source, None  # 変換しても小さくならなかった
+                return dest, FORMATS[self.fmt][2], SERVED_PREVIEW
+            return source, None, SERVED_NOT_SMALLER
         except OSError:
             self.convert_later(source)
-            return source, None
+            return source, None, SERVED_PENDING
 
     def convert_later(self, source):
         """source の変換を裏の1本のスレッドに頼む（同じ画像を重ねて頼まない）。"""
