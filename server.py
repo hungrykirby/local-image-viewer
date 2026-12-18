@@ -4,7 +4,7 @@ iPad/Android画像ビュアー サーバー v4
   1. pip install -r requirements.txt
   2. .env.example を .env にコピーし、VIEWER_UPLOAD_TOKEN を設定（Nightdropから受信する場合）
   3. python server.py
-  4. ブラウザで http://<PCのIPアドレス>:5000 を開く
+  4. ブラウザで http://<PCのIPアドレス>:5000/images を開く（/ は「ページが読み込めませんでした」と出すだけ）
   5. （任意）python convert.py で、表示用の軽い画像をまとめて作っておく
 """
 
@@ -25,6 +25,7 @@ from preview import Previews
 from receiver import STATUS_HTTP, Receiver, UploadError, is_within
 
 FORM_OVERHEAD_BYTES = 64 * 1024  # バッチ名・ハッシュ値などファイル以外の送信内容の分
+VIEWER_PATH = "/images"  # ビュアーの画面のURL
 LIBRARY_LABEL = "受信フォルダ（Nightdrop）"
 MB = 1024 * 1024
 
@@ -74,7 +75,27 @@ IMAGE_LIST = scan_images(load_folders())
 #  ルーティング（ビュアー）
 # ============================================================
 
+# ルート（/）は「ページが読み込めませんでした」とだけ表示する。ビュアーは VIEWER_PATH で開く。
+NOT_LOADED_PAGE = """<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ページが読み込めませんでした</title>
+</head>
+<body>
+<p>ページが読み込めませんでした</p>
+</body>
+</html>
+"""
+
+
 @app.route("/")
+def root():
+    return NOT_LOADED_PAGE
+
+
+@app.route(VIEWER_PATH)
 def index():
     return send_file(os.path.join(app.root_path, "index.html"))
 
@@ -299,7 +320,7 @@ if __name__ == "__main__":
     if not UPLOAD_TOKEN:
         print("※VIEWER_UPLOAD_TOKEN が未設定のため、Nightdropからの受信は無効です")
     print("ブラウザで以下のURLを開いてください:")
-    print(f"  http://<このPCのIPアドレス>:{PORT}")
+    print(f"  http://<このPCのIPアドレス>:{PORT}{VIEWER_PATH}")
     print("  ※IPは「ipconfig」コマンドで確認")
     print("=" * 45)
     try:

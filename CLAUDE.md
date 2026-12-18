@@ -13,7 +13,7 @@ LAN 内だけで使う画像ビュアー。PC 上の Flask サーバー（`serve
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe server.py   # http://127.0.0.1:5000（0.0.0.0:5000 で待ち受ける）
+.\.venv\Scripts\python.exe server.py   # http://127.0.0.1:5000/images（0.0.0.0:5000 で待ち受ける）
 ```
 
 macOS / Linux では `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt && .venv/bin/python server.py`。`server.py` は waitress を import できればそれを使い、できなければ Flask の開発用サーバーを使う。`python convert.py [--estimate] [--force] [--clean] [--workers N]` は表示用の画像をまとめて変換する（「アーキテクチャ」を参照）。サーバーの起動中にも実行できる。`convert.py` は変換を始める前に、表示用の画像の保存先のドライブの空き容量と、必要な容量の見込みを表示する。見込みは、変換済みの画像が `ESTIMATE_SAMPLE` 枚以上あればその実績の縮小率から、なければその枚数をランダムに選んでメモリ上で変換した縮小率から出す。空き容量が足りない見込みのときは、`--force` が無ければ変換を始めない。`--estimate` は表示だけで終わる。
@@ -42,7 +42,7 @@ macOS / Linux では `python3 -m venv .venv && .venv/bin/pip install -r requirem
   - 重複判定と削除済みの記録：`data/nightdrop.db` のテーブル `images(sha256 PK, state stored|deleted, ...)`。重複はハッシュだけで判定し、バッチは問わない。API を通さずに受信フォルダへ置かれた画像は DB に入っていない。
   - ビュアーでの削除（`POST /api/image/<index>/delete`）は、ファイルを `<受信フォルダ>/.trash/YYYY-MM-DD/` へ移し、`state=deleted` で登録（または更新）する。そのため同じ画像を再送されると `deleted` を返す。受信した画像に限らず、表示中のどの画像でも削除できる。
   - ログ：`data/upload.log`。タブ区切り（日時、結果、バッチ、ファイル名、sha256、送信元、詳細）。
-- **画面**は自己完結した `index.html` 1 枚（CSS は埋め込み、素の JavaScript。CDN もフレームワークも使わない）。重ねた `.img-slot` を輪のように回して使う（`slots[0]` が一番上に表示中の画像、`slots[1..]` が次以降の画像で、届いたらデコードして下に描いておく）。`nextImage` は `slots[0]` をフェードアウトして `slots[1]` を見せ（`startFade`）、終わったら輪を回して（`finishFade`）最後の枠に先読みする。`slots[1]` がまだ届いていなければ、タップで `pending` を立てる。今の画像を出したままくるくる（`#waiting`）を出し、`slots[1]` が届いたらフェードを始める。くるくるは `placeWaiting` がタップ・スワイプした位置に置き、画像のタップから始まった待ちでなければ画面の真ん中に置く。`pending` の間のタップはくるくるを弾ませるだけで、先へ進めず、ダウンロードも中断しない。途中まで届いた画像を捨てると、待ち時間が延びるだけだから。`showCurrent`（再スキャン、フォルダの適用、削除）も今の画像を出したまま `slots[1]` に読み込む。スライドショー（`autoNext`）は `slots[1]` が届くまで何もしない。`loadSlot` は `fetch` と `AbortController` で 1 枚ずつダウンロードし（前の枠の `loaded` を待つ）、blob URL で表示する。`deleteCurrent` が削除するのは画面に見えている画像（`visibleSlot().index`）で、`indices[cursor]` ではない。守ること：(1) デコードは先読みのとき（`loadSlot`）に行い、タップのときに行わない。タップのたびにデコードの時間だけ遅れるため。(2) フェードの最後に画像を別の枠へ移さない。前の画像が一瞬戻って見えるため。(3) フェードは `slots[1]` が届いてから始める。画像と画像の間に黒い画面が出るため。`resetIndices` / `deleteCurrent` は、新しい画像を表示する前に `cancelTransition` を呼ぶ。
+- **画面**は自己完結した `index.html` 1 枚で、`/images`（`server.py` の `VIEWER_PATH`）で配信する。ルート `/` は「ページが読み込めませんでした」とだけ書いたページ（`NOT_LOADED_PAGE`）を返す。`index.html` の API の URL は `/api/...` の絶対パスで書くこと（相対パスにすると `/images` からの相対になる）。CSS は埋め込み、素の JavaScript で書く（CDN もフレームワークも使わない）。重ねた `.img-slot` を輪のように回して使う（`slots[0]` が一番上に表示中の画像、`slots[1..]` が次以降の画像で、届いたらデコードして下に描いておく）。`nextImage` は `slots[0]` をフェードアウトして `slots[1]` を見せ（`startFade`）、終わったら輪を回して（`finishFade`）最後の枠に先読みする。`slots[1]` がまだ届いていなければ、タップで `pending` を立てる。今の画像を出したままくるくる（`#waiting`）を出し、`slots[1]` が届いたらフェードを始める。くるくるは `placeWaiting` がタップ・スワイプした位置に置き、画像のタップから始まった待ちでなければ画面の真ん中に置く。`pending` の間のタップはくるくるを弾ませるだけで、先へ進めず、ダウンロードも中断しない。途中まで届いた画像を捨てると、待ち時間が延びるだけだから。`showCurrent`（再スキャン、フォルダの適用、削除）も今の画像を出したまま `slots[1]` に読み込む。スライドショー（`autoNext`）は `slots[1]` が届くまで何もしない。`loadSlot` は `fetch` と `AbortController` で 1 枚ずつダウンロードし（前の枠の `loaded` を待つ）、blob URL で表示する。`deleteCurrent` が削除するのは画面に見えている画像（`visibleSlot().index`）で、`indices[cursor]` ではない。守ること：(1) デコードは先読みのとき（`loadSlot`）に行い、タップのときに行わない。タップのたびにデコードの時間だけ遅れるため。(2) フェードの最後に画像を別の枠へ移さない。前の画像が一瞬戻って見えるため。(3) フェードは `slots[1]` が届いてから始める。画像と画像の間に黒い画面が出るため。`resetIndices` / `deleteCurrent` は、新しい画像を表示する前に `cancelTransition` を呼ぶ。
 
 ## 守るべきセキュリティ上の制約
 
