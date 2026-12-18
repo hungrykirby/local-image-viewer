@@ -1,43 +1,51 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+このファイルは、このリポジトリのコードを扱うときに Claude Code（claude.ai/code）が従う指針をまとめたものです。
 
-## Overview
+## 概要
 
-LAN-only image viewer: a Flask server (`server.py`) on the PC serves images from user-selected local folders to a single-page browser UI (`index.html`) used on iPad/Android/PC. It also receives images pushed from the Android app "Nightdrop" (`receiver.py`). No build step, no test suite, no linter config. Dependencies: Flask, optionally waitress (`requirements.txt`). User-facing text, comments, and README are in Japanese.
+LAN 内だけで使う画像ビュアー。PC 上の Flask サーバー（`server.py`）が、ユーザーが選んだローカルのフォルダの画像を、iPad・Android・PC のブラウザで開く 1 ページの画面（`index.html`）に配信する。Android アプリ「Nightdrop」から送られた画像の受信も行う（`receiver.py`）。ビルド手順・テストスイート・リンターの設定はない。依存ライブラリは Flask、任意で waitress、表示用の画像の変換に Pillow（`requirements.txt`。Pillow が無くてもサーバーは動き、元の画像を配信する）。画面の文言・コメント・README は日本語で書く。
 
-## Commands
+## コマンド
 
-Primary target is Windows/PowerShell (per README):
+主な動作環境は Windows / PowerShell（README のとおり）。
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe server.py   # http://127.0.0.1:5000 (binds 0.0.0.0:5000)
+.\.venv\Scripts\python.exe server.py   # http://127.0.0.1:5000（0.0.0.0:5000 で待ち受ける）
 ```
 
-On macOS/Linux: `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt && .venv/bin/python server.py`. `server.py` uses waitress if importable, else Flask's dev server.
+macOS / Linux では `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt && .venv/bin/python server.py`。`server.py` は waitress を import できればそれを使い、できなければ Flask の開発用サーバーを使う。`python convert.py [--estimate] [--force] [--clean] [--workers N]` は表示用の画像をまとめて変換する（「アーキテクチャ」を参照）。サーバーの起動中にも実行できる。`convert.py` は変換を始める前に、表示用の画像の保存先のドライブの空き容量と、必要な容量の見込みを表示する。見込みは、変換済みの画像が `ESTIMATE_SAMPLE` 枚以上あればその実績の縮小率から、なければその枚数をランダムに選んでメモリ上で変換した縮小率から出す。空き容量が足りない見込みのときは、`--force` が無ければ変換を始めない。`--estimate` は表示だけで終わる。
 
-Config comes from `.env` next to `server.py` (see `.env.example`; real env vars take precedence): `VIEWER_UPLOAD_TOKEN`, `VIEWER_LIBRARY_DIR`, `VIEWER_DATA_DIR`, `VIEWER_MAX_UPLOAD_MB`, `VIEWER_HOST`, `VIEWER_PORT`. The upload endpoints return 503 if the token is unset. The receive folder (`VIEWER_LIBRARY_DIR`, called `LIBRARY_DIR` / "library" in code) defaults to `~/Pictures/Nightdrop`, outside the repo; `~` is expanded and relative paths resolve against the `server.py` folder.
+設定は `server.py` と同じフォルダの `.env` から `config.py` が読み込む（`.env.example` を参照。環境変数で指定した値が優先される）：`VIEWER_UPLOAD_TOKEN`、`VIEWER_LIBRARY_DIR`、`VIEWER_DATA_DIR`、`VIEWER_MAX_UPLOAD_MB`、`VIEWER_HOST`、`VIEWER_PORT`、`VIEWER_PREVIEW_FORMAT`（初期値 `webp` / `jpeg` / 空なら変換しない）、`VIEWER_PREVIEW_QUALITY`（85）、`VIEWER_PREVIEW_DIR`（初期値 `<データフォルダ>/preview`）。トークンが未設定の場合、受信 API は 503 を返す。受信フォルダ（`VIEWER_LIBRARY_DIR`。コードでは `LIBRARY_DIR` / "library" と呼ぶ）の初期値はリポジトリの外の `~/Pictures/Nightdrop`。`~` はホームフォルダに展開し、相対パスは `server.py` のあるフォルダを基準に解決する。
 
-For ad-hoc verification, copy `server.py`/`receiver.py`/`index.html` to a temp dir, set `VIEWER_LIBRARY_DIR` to a temp path (otherwise it writes into the real `~/Pictures/Nightdrop`), and use `server.app.test_client()` there, since the server writes `folders.json` and `data/` next to itself. `../Nightdrop/tool/flask_integration_test.sh` runs the app's integration tests against a temp copy of this server.
+その場での動作確認では、`server.py`・`receiver.py`・`config.py`・`preview.py`・`convert.py`・`index.html` を一時フォルダにコピーし、`VIEWER_LIBRARY_DIR` を一時的なパスにして（指定しないと本物の `~/Pictures/Nightdrop` に書き込む）、そのフォルダで `server.app.test_client()` を使う。サーバーは自分と同じフォルダに `folders.json` と `data/`（`data/preview/` を含む）を書き込むため。`../Nightdrop/tool/flask_integration_test.sh` は、このサーバーの一時的なコピーに対してアプリの結合テストを実行する。
 
-## Architecture
+## アーキテクチャ
 
-- **Index-based image addressing.** The server holds a global `IMAGE_LIST` (absolute paths, guarded by `IMAGE_LOCK`). The client never sees image paths: `/api/images`, `/api/rescan`, `POST /api/folders` return `{count, indices}`, the client shuffles `indices` (`resetIndices` in `index.html`) and fetches `/api/image/<index>`. Indices must stay stable between rescans, so: received images are *appended*, and deleted images are set to `None` (excluded from `indices`, 404 on fetch). A rescan rebuilds the list and invalidates all indices.
-- **Folder config** persists in `folders.json` (gitignored; machine-specific absolute paths). `scan_images` skips dot-directories, which is what hides `.incoming` and `.trash` inside the receive folder.
-- **Folder picker** (`/api/browse`, `/api/special-folders`) browses the server's filesystem. Special folders always include the receive folder; Pictures/Downloads only on Windows.
-- **Nightdrop receiving** (`receiver.py`, routes `/api/health`, `/api/upload` in `server.py`):
-  - Auth: `Authorization: Bearer <VIEWER_UPLOAD_TOKEN>`, compared with `hmac.compare_digest`.
-  - Response contract is the `status` field, mapped to HTTP codes by `STATUS_HTTP`. `saved` / `duplicate` / `deleted` mean the app marks the image as sent; anything else means the app retries. Don't change these names without coordinating with the app.
-  - Write path: stream to `<receive folder>/.incoming/*.part` while hashing → verify size, SHA-256, magic bytes → under a lock, reserve a unique name with `O_EXCL` (`name (2).ext` on collision) → `os.replace` → `os.utime` from `modified_at` (epoch ms) → insert into SQLite. Leftover `.part` files are removed on startup.
-  - Dedup/tombstones: `data/nightdrop.db` table `images(sha256 PK, state stored|deleted, ...)`. Dedup is by hash only, regardless of batch. Images already in the receive folder that were not received through the API are not in the DB.
-  - Viewer delete (`POST /api/image/<index>/delete`) moves the file to `<receive folder>/.trash/YYYY-MM-DD/` and upserts `state=deleted`, so a re-send returns `deleted`. This works for any viewed image, not only received ones.
-  - Log: `data/upload.log`, tab-separated (time, status, batch, filename, sha256, remote, detail).
-- **Frontend** is a single self-contained `index.html` (inline CSS + vanilla JS, no CDN/framework). Stacked `.img-slot`s form a ring (`slots[0]` = shown on top, `slots[1..]` = the next images, decoded and painted underneath once they arrive): `nextImage` fades `slots[0]` out to reveal `slots[1]` (`startFade`), then rotates the ring (`finishFade`) and preloads into the last slot. If `slots[1]` has not arrived yet, the tap sets `pending`: the current image stays on screen with a spinner (`#waiting`, placed at the tap/swipe point by `placeWaiting`; centered when the wait did not start from a tap on the image) and the fade starts when `slots[1]` is ready. Taps while `pending` only bump the spinner; they do not advance further or abort the download, because throwing away a half-downloaded image only makes the wait longer. `showCurrent` (rescan, folder apply, delete) also keeps the current image on screen and loads into `slots[1]`. The slideshow (`autoNext`) skips ticks until `slots[1]` is ready. `loadSlot` downloads with `fetch` + `AbortController`, one image at a time (each waits for the previous slot's `loaded`), then shows it from a blob URL. `deleteCurrent` deletes the image on screen (`visibleSlot().index`), not `indices[cursor]`. Things to keep: (1) decode at preload time (`loadSlot`), never on tap, or every tap lags by the decode time; (2) never move an image to another slot at the end of a fade, or the previous image flashes back; (3) only start a fade once `slots[1]` is ready, or the screen goes black between images. `resetIndices` / `deleteCurrent` call `cancelTransition` before showing a new image.
+- **画像は番号で指定する。** サーバーはグローバル変数 `IMAGE_LIST`（絶対パスの一覧。`IMAGE_LOCK` で保護）を持つ。クライアントに画像のパスは渡さない。`/api/images`・`/api/rescan`・`POST /api/folders` は `{count, indices}` を返し、クライアントは `indices` をシャッフルして（`index.html` の `resetIndices`）`/api/image/<index>` で画像を取得する。番号は再スキャンまで変わってはいけないため、受信した画像は一覧の*末尾に追加*し、削除した画像は `None` にする（`indices` から外れ、取得すると 404）。再スキャンは一覧を作り直し、それまでの番号はすべて無効になる。
+- **フォルダの設定**は `folders.json` に保存する（Git 管理外。PC 固有の絶対パスが入る）。`scan_images`（`config.py`）は `.` で始まるフォルダを飛ばすので、受信フォルダの中の `.incoming` と `.trash` は表示されない。
+- **表示用の画像**（`preview.py`、`convert.py`）：PNG・BMP を WebP か JPEG に変換し、保存先のフォルダに階層を作らずに保存する。`/api/image/<index>` は元の画像の代わりに変換した画像を配信する（`Previews.lookup`）。元の画像は変更しない。
+  - ファイル名は（`normcase(realpath)`、`st_mtime_ns`、`st_size`、形式、画質）の SHA-256 の先頭 32 文字（16 進数）。元の画像を差し替えたときや設定を変えたときは、名前が変わるだけで済む。サーバーと `convert.py` は同じ名前を計算しなければならないため、どちらも `config.scan_images` からパスを得る。
+  - 変換するのは可逆圧縮の形式（`SOURCE_EXTENSIONS`）だけ。JPEG・WebP・AVIF は小さくならず、GIF はアニメーションが失われる。変換した画像が元の画像より小さくならなかった場合は、変換した画像を残す（変換をやり直さないため）が、配信するのは元の画像。
+  - 変換した画像が無いとき、サーバーは元の画像を配信し、その画像をデーモンスレッド 1 本の待ち行列に入れる（`_pending` で重複を防ぐ）。まとめての変換は `convert.py` が `ProcessPoolExecutor` で行い、変換済みの画像は飛ばし、Ctrl+C ですぐ止まる。書き込みは `*.tmp` の名前で行ってから `os.replace` で置き換えるため、書きかけの画像を配信することはない。
+  - `convert.py --clean` が消すのは `PREVIEW_NAME` に一致する名前のファイルだけ。設定したフォルダが 1 つでも見つからない場合（USB ドライブがマウントされていないなど）は何も消さない。保存先の設定を誤ったときやドライブが無いときに、ファイルを消してしまわないため。
+  - `Previews.lookup` は、送るファイル・Content-Type と一緒に、どちらを送るかとその理由（`SERVED_*`）を返す。`server.py` の `log_image` が、画像を送るたびにそれを `[画像]` の行としてコンソールに出す（変換した画像が送られているかの確認用）。
+  - ビュアーで削除すると、変換した画像も消す（ファイル名は元の画像を移動する前に計算する）。
+  - `convert.py` は `server.py` を import してはいけない。`Receiver` を作ると、受信途中の `.part` ファイルを消してしまう。共通の設定とフォルダの走査は `config.py` に置く。`config.py` は `.env` の読み込み以外の副作用を持たない。
+- **フォルダ選択**（`/api/browse`、`/api/special-folders`）は、サーバーの PC のファイルシステムを閲覧する。よく使うフォルダには受信フォルダを必ず含め、ピクチャ・ダウンロードは Windows のときだけ含める。
+- **Nightdrop からの受信**（`receiver.py`。ルート `/api/health`、`/api/upload` は `server.py`）：
+  - 認証：`Authorization: Bearer <VIEWER_UPLOAD_TOKEN>` を `hmac.compare_digest` で比較する。
+  - 応答の取り決めは `status` フィールドで、HTTP のステータスコードには `STATUS_HTTP` で対応づける。`saved` / `duplicate` / `deleted` のとき、アプリはその画像を送信済みにする。それ以外のとき、アプリは再送する。この名前はアプリ側と調整せずに変えないこと。
+  - 書き込みの流れ：ハッシュを計算しながら `<受信フォルダ>/.incoming/*.part` に書き込む → サイズ・SHA-256・マジックバイトを検証する → ロックを取って `O_EXCL` で重ならない名前を確保する（同名があれば `name (2).ext`）→ `os.replace` → `modified_at`（UNIX エポックのミリ秒）から `os.utime` → SQLite に登録する。残った `.part` ファイルは起動時に消す。
+  - 重複判定と削除済みの記録：`data/nightdrop.db` のテーブル `images(sha256 PK, state stored|deleted, ...)`。重複はハッシュだけで判定し、バッチは問わない。API を通さずに受信フォルダへ置かれた画像は DB に入っていない。
+  - ビュアーでの削除（`POST /api/image/<index>/delete`）は、ファイルを `<受信フォルダ>/.trash/YYYY-MM-DD/` へ移し、`state=deleted` で登録（または更新）する。そのため同じ画像を再送されると `deleted` を返す。受信した画像に限らず、表示中のどの画像でも削除できる。
+  - ログ：`data/upload.log`。タブ区切り（日時、結果、バッチ、ファイル名、sha256、送信元、詳細）。
+- **画面**は自己完結した `index.html` 1 枚（CSS は埋め込み、素の JavaScript。CDN もフレームワークも使わない）。重ねた `.img-slot` を輪のように回して使う（`slots[0]` が一番上に表示中の画像、`slots[1..]` が次以降の画像で、届いたらデコードして下に描いておく）。`nextImage` は `slots[0]` をフェードアウトして `slots[1]` を見せ（`startFade`）、終わったら輪を回して（`finishFade`）最後の枠に先読みする。`slots[1]` がまだ届いていなければ、タップで `pending` を立てる。今の画像を出したままくるくる（`#waiting`）を出し、`slots[1]` が届いたらフェードを始める。くるくるは `placeWaiting` がタップ・スワイプした位置に置き、画像のタップから始まった待ちでなければ画面の真ん中に置く。`pending` の間のタップはくるくるを弾ませるだけで、先へ進めず、ダウンロードも中断しない。途中まで届いた画像を捨てると、待ち時間が延びるだけだから。`showCurrent`（再スキャン、フォルダの適用、削除）も今の画像を出したまま `slots[1]` に読み込む。スライドショー（`autoNext`）は `slots[1]` が届くまで何もしない。`loadSlot` は `fetch` と `AbortController` で 1 枚ずつダウンロードし（前の枠の `loaded` を待つ）、blob URL で表示する。`deleteCurrent` が削除するのは画面に見えている画像（`visibleSlot().index`）で、`indices[cursor]` ではない。守ること：(1) デコードは先読みのとき（`loadSlot`）に行い、タップのときに行わない。タップのたびにデコードの時間だけ遅れるため。(2) フェードの最後に画像を別の枠へ移さない。前の画像が一瞬戻って見えるため。(3) フェードは `slots[1]` が届いてから始める。画像と画像の間に黒い画面が出るため。`resetIndices` / `deleteCurrent` は、新しい画像を表示する前に `cancelTransition` を呼ぶ。
 
-## Security constraints to preserve
+## 守るべきセキュリティ上の制約
 
-- Viewer endpoints (browse, folders, delete) have no auth by design; intended for a trusted LAN only. Only the upload/health endpoints require the token.
-- `Flask(__name__, static_folder=None)` is deliberate: do not enable static serving of the project directory (would expose `.git`, `folders.json`, `.env`, `data/`). Serve files only via explicit routes.
-- Batch names are validated with a whitelist (`BATCH_PATTERN`) plus an `is_within` check against the library; filenames are reduced to a basename and sanitized for Windows. Keep both layers.
+- ビュアーのエンドポイント（フォルダの閲覧、フォルダの設定、削除）には、意図して認証を付けていない。信頼できる LAN だけで使う前提。トークンが必要なのは受信と接続確認のエンドポイントだけ。
+- `Flask(__name__, static_folder=None)` は意図したもの。プロジェクトのフォルダの静的配信を有効にしないこと（`.git`、`folders.json`、`.env`、`data/` が見えてしまう）。ファイルは明示したルートからだけ配信する。変換した画像も `/api/image/<index>` からだけ配信し、ファイル名では配信しない。
+- バッチ名はホワイトリスト（`BATCH_PATTERN`）と、受信フォルダの中にあるかの `is_within` の確認の両方で検証する。ファイル名はベース名だけにして、Windows で使えない文字を取り除く。どちらの層も残すこと。
