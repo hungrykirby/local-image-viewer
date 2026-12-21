@@ -18,6 +18,8 @@ import uuid
 from datetime import datetime
 from logging.handlers import RotatingFileHandler
 
+from config import is_within
+
 # ============================================================
 #  定数
 # ============================================================
@@ -118,12 +120,6 @@ def looks_like_image(head):
         or head.startswith(b"BM")                              # BMP
         or (head[4:8] == b"ftyp" and head[8:12] in AVIF_BRANDS)  # AVIF
     )
-
-
-def is_within(path, directory):
-    path = os.path.normcase(os.path.realpath(path))
-    directory = os.path.normcase(os.path.realpath(directory))
-    return os.path.commonpath([path, directory]) == directory
 
 
 def hash_file(path):
@@ -229,7 +225,7 @@ class Receiver:
 
     # ---------- 保存 ----------
 
-    def receive(self, stream, batch, sha256, filename, modified_at, on_saved=None):
+    def receive(self, stream, batch, sha256, filename, modified_at):
         """画像を保存し (status, 保存先の絶対パス or None) を返す。失敗時は UploadError。"""
         batch = validate_batch(batch)
         sha256 = validate_sha256(sha256)
@@ -269,8 +265,6 @@ class Receiver:
             if os.path.exists(tmp):
                 os.remove(tmp)
 
-        if on_saved:
-            on_saved(dest)
         return "saved", dest
 
     def _write_temp(self, stream, tmp):

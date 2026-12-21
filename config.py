@@ -1,5 +1,5 @@
 """
-設定（.env → 環境変数。環境変数が優先）と、表示するフォルダ・画像の一覧
+設定（.env → 環境変数。環境変数が優先）と、表示するフォルダの選択・フォルダ内の画像の検索
 server.py と convert.py が使う。
 """
 
@@ -26,6 +26,11 @@ def resolve_dir(value):
     return os.path.abspath(os.path.join(APP_DIR, os.path.expanduser(value)))
 
 
+def resolve_dirs(value):
+    """区切り文字（Windows は ; 、それ以外は : ）で並べたフォルダを、それぞれ解決する。"""
+    return [resolve_dir(v.strip()) for v in value.split(os.pathsep) if v.strip()]
+
+
 load_dotenv(os.path.join(APP_DIR, ".env"))
 
 HOST              = os.environ.get("VIEWER_HOST", "0.0.0.0")
@@ -36,17 +41,19 @@ LIBRARY_DIR       = resolve_dir(os.environ.get("VIEWER_LIBRARY_DIR", os.path.joi
 DATA_DIR          = resolve_dir(os.environ.get("VIEWER_DATA_DIR", "data"))
 MAX_UPLOAD_BYTES  = int(os.environ.get("VIEWER_MAX_UPLOAD_MB", "50")) * 1024 * 1024
 
-# 表示用に変換した軽い画像（preview.py）。形式を空にすると変換しない
-PREVIEW_FORMAT    = os.environ.get("VIEWER_PREVIEW_FORMAT", "webp").strip().lower()
-PREVIEW_QUALITY   = int(os.environ.get("VIEWER_PREVIEW_QUALITY", "85"))
-PREVIEW_DIR       = resolve_dir(os.environ.get("VIEWER_PREVIEW_DIR") or os.path.join(DATA_DIR, "preview"))
+# 軽量版（light.py）。convert.py が SOURCE_DIRS と受信フォルダの画像を変換して LIGHT_DIR に保存し、
+# ビュアーは LIGHT_DIR にある画像だけを表示する
+SOURCE_DIRS       = resolve_dirs(os.environ.get("VIEWER_SOURCE_DIRS", ""))
+LIGHT_DIR         = resolve_dir(os.environ.get("VIEWER_LIGHT_DIR") or os.path.join(DATA_DIR, "light"))
+LIGHT_MAX_PX      = int(os.environ.get("VIEWER_LIGHT_MAX_PX") or 2752)  # 13インチの iPad Pro の画面の長辺
+LIGHT_QUALITY     = int(os.environ.get("VIEWER_LIGHT_QUALITY") or 85)
 
 FOLDERS_JSON = os.path.join(APP_DIR, "folders.json")
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".avif"}
 
 
 # ============================================================
-#  フォルダ設定
+#  表示するフォルダの選択（LIGHT_DIR からの相対パス。区切りは / ）
 # ============================================================
 
 def load_folders():
@@ -65,20 +72,26 @@ def save_folders(folders):
 
 
 # ============================================================
-#  画像スキャン
+#  フォルダ内の画像の検索
 # ============================================================
 
-def scan_images(folders):
+def is_within(path, directory):
+    """path が directory そのものか、その中にあるか（シンボリックリンクをたどった先で比べる）。"""
+    try:
+        path = os.path.normcase(os.path.realpath(path))
+        directory = os.path.normcase(os.path.realpath(directory))
+        return os.path.commonpath([path, directory]) == directory
+    except ValueError:  # Windows でドライブが違う、パスに使えない文字がある
+        return False
+
+
+def scan_images(folder, extensions, exclude=None):
+    """folder 以下にある、拡張子が extensions の画像のパス。exclude のフォルダの中は見ない。"""
     images = []
-    for folder in folders:
-        if not os.path.isdir(folder):
-            print(f"[警告] フォルダが見つかりません: {folder}")
-            continue
-        for root, dirs, files in os.walk(folder):
-            # .trash（削除済み）や .incoming（受信途中）は表示しない
-            dirs[:] = [d for d in dirs if not d.startswith(".")]
-            for file in files:
-                if os.path.splitext(file)[1].lower() in IMAGE_EXTENSIONS:
-                    images.append(os.path.join(root, file))
-    print(f"[INFO] 画像ファイル数: {len(images)}")
+    for root, dirs, files in os.walk(folder):
+        # .trash（削除済み）や .incoming（受信途中）、macOS が作る ._〜 のファイルは画像として扱わない
+        dirs[:] = [d for d in dirs if not d.startswith(".") and os.path.join(root, d) != exclude]
+        for file in files:
+            if not file.startswith(".") and os.path.splitext(file)[1].lower() in extensions:
+                images.append(os.path.join(root, file))
     return images

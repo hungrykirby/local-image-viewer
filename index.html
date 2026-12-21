@@ -220,35 +220,7 @@ body {
   border-right: 1px solid rgba(255,255,255,.1);
 }
 
-/* ショートカットセクション */
-.browser-section-title {
-  font-size: 11px; color: rgba(255,255,255,.4);
-  text-transform: uppercase; letter-spacing: .06em;
-  padding: 10px 6px 4px;
-}
-.shortcut-row {
-  display: flex; align-items: center;
-  padding: 7px 8px; border-radius: 8px;
-  cursor: pointer; gap: 8px;
-  transition: background .12s;
-}
-.shortcut-row:hover  { background: rgba(255,255,255,.08); }
-.shortcut-row.checked { background: rgba(10,132,255,.2); }
-.shortcut-check {
-  width: 18px; height: 18px; flex-shrink: 0;
-  border: 1.5px solid rgba(255,255,255,.3); border-radius: 5px;
-  display: flex; align-items: center; justify-content: center;
-  transition: background .12s, border-color .12s;
-}
-.shortcut-check.checked { background: #0a84ff; border-color: #0a84ff; }
-.shortcut-check.checked::after { content: "✓"; font-size: 12px; color: #fff; }
-.shortcut-label { font-size: 14px; flex: 1; }
-.shortcut-path  { font-size: 11px; color: rgba(255,255,255,.4); word-break: break-all; }
-
-.divider {
-  height: 1px; background: rgba(255,255,255,.08);
-  margin: 8px 6px;
-}
+.pane-note { font-size: 12px; color: rgba(255,255,255,.35); padding: 4px; }
 
 /* 右ペイン：選択済み */
 #pane-selected {
@@ -390,7 +362,7 @@ body {
 <div id="modal-overlay">
   <div id="modal">
     <div id="modal-header">
-      <h2>📁 フォルダ設定</h2>
+      <h2>📁 表示するフォルダ</h2>
       <button id="btn-modal-apply" onclick="applyFolders()">適用 &amp; 再読込</button>
       <button id="btn-modal-close" onclick="closeModal()">✕</button>
     </div>
@@ -446,7 +418,7 @@ async function init() {
     const data = await res.json();
     document.getElementById("loading").style.display = "none";
     if (data.indices.length === 0) {
-      toast("フォルダを設定してください（☰ → 📁 フォルダ）", 5000);
+      toast("表示できる画像がありません。☰ → 📁 フォルダ の選択を確認するか、PC で convert.py を実行してください", 5000);
       return;
     }
     resetIndices(data);
@@ -683,7 +655,11 @@ async function deleteCurrent() {
   if (index == null) { toast("画像の読み込み中は削除できません"); return; }
   if (!confirm("この画像を削除しますか？（ゴミ箱フォルダへ移動します）")) return;
   const res = await fetch(`/api/image/${index}/delete`, {method: "POST"});
-  if (!res.ok) { toast("削除できませんでした"); return; }
+  if (!res.ok) {
+    const {message} = await res.json().catch(() => ({}));  // 404 は JSON ではない
+    toast(message || "削除できませんでした", 4000);
+    return;
+  }
 
   // 削除の通信中に自動再生で次へ進んでいることがあるため、途中の切り替えをやめ、
   // cursor ではなく削除した画像そのものの位置で一覧から外す
@@ -767,51 +743,25 @@ function toast(msg, duration = 2200) {
 
 // ============================================================
 //  フォルダ設定モーダル
+//  フォルダは軽量版フォルダからの相対パス（例: ai/2026-10）で扱う
 // ============================================================
 let selectedFolders = new Set();
 
 async function openModal() {
   hideUI();
 
-  const [foldersRes, specialsRes] = await Promise.all([
-    fetch("/api/folders"),
-    fetch("/api/special-folders")
+  const [foldersData, root] = await Promise.all([
+    fetch("/api/folders").then(res => res.json()),
+    fetchEntries("")
   ]);
-  const foldersData  = await foldersRes.json();
-  const specialsData = await specialsRes.json();
-
   selectedFolders = new Set(foldersData.folders);
   renderSelectedList();
 
   const browser = document.getElementById("pane-browser");
-  browser.innerHTML = "";
-
-  // ── ショートカット（ピクチャ・ダウンロード）をツリーノードとして表示 ──
-  if (specialsData.specials && specialsData.specials.length > 0) {
-    const title = document.createElement("div");
-    title.className = "browser-section-title";
-    title.textContent = "よく使うフォルダ";
-    browser.appendChild(title);
-
-    specialsData.specials.forEach(sp => {
-      browser.appendChild(buildNode(sp));
-    });
-
-    const div = document.createElement("div");
-    div.className = "divider";
-    browser.appendChild(div);
-
-    const title2 = document.createElement("div");
-    title2.className = "browser-section-title";
-    title2.textContent = "すべてのドライブ";
-    browser.appendChild(title2);
+  browser.replaceChildren(...root.map(buildNode));
+  if (root.length === 0) {
+    browser.innerHTML = '<div class="pane-note">軽量版の画像がありません。PC で convert.py を実行してください</div>';
   }
-
-  // ── ドライブツリー ──
-  browser.insertAdjacentHTML("beforeend", '<div class="tree-loading">読み込み中...</div>');
-  const root = await fetchEntries("");
-  browser.querySelector(".tree-loading")?.remove();
-  root.forEach(entry => browser.appendChild(buildNode(entry)));
 
   document.getElementById("modal-overlay").classList.add("open");
 }
@@ -822,50 +772,6 @@ function closeModal() {
 document.getElementById("modal-overlay").addEventListener("click", e => {
   if (e.target === document.getElementById("modal-overlay")) closeModal();
 });
-
-// ============================================================
-//  ショートカット行
-// ============================================================
-function buildShortcutRow(sp) {
-  const row = document.createElement("div");
-  row.className = "shortcut-row" + (selectedFolders.has(sp.path) ? " checked" : "");
-  row.dataset.path = sp.path;
-
-  const check = document.createElement("div");
-  check.className = "shortcut-check" + (selectedFolders.has(sp.path) ? " checked" : "");
-
-  const labelWrap = document.createElement("div");
-  labelWrap.style.flex = "1";
-  labelWrap.style.minWidth = "0";
-
-  const label = document.createElement("div");
-  label.className = "shortcut-label";
-  label.textContent = sp.name;
-
-  const pathEl = document.createElement("div");
-  pathEl.className = "shortcut-path";
-  pathEl.textContent = sp.path;
-
-  labelWrap.appendChild(label);
-  labelWrap.appendChild(pathEl);
-  row.appendChild(check);
-  row.appendChild(labelWrap);
-
-  row.addEventListener("click", () => {
-    if (selectedFolders.has(sp.path)) {
-      selectedFolders.delete(sp.path);
-      check.classList.remove("checked");
-      row.classList.remove("checked");
-    } else {
-      selectedFolders.add(sp.path);
-      check.classList.add("checked");
-      row.classList.add("checked");
-    }
-    renderSelectedList();
-  });
-
-  return row;
-}
 
 // ============================================================
 //  フォルダブラウザ（ツリー）
@@ -957,7 +863,7 @@ function renderSelectedList() {
   const list = document.getElementById("selected-list");
   list.innerHTML = "";
   if (selectedFolders.size === 0) {
-    list.innerHTML = '<div style="font-size:12px;color:rgba(255,255,255,.35);padding:4px">未選択</div>';
+    list.innerHTML = '<div class="pane-note">未選択（すべて表示します）</div>';
     return;
   }
   selectedFolders.forEach(path => {
@@ -973,21 +879,10 @@ function renderSelectedList() {
     del.textContent = "×";
     del.onclick = () => {
       selectedFolders.delete(path);
-      // ツリー・ショートカット両方のチェックを外す
-      document.querySelectorAll(`[data-path="${CSS.escape(path)}"]`).forEach(node => {
-        node.querySelector(".tree-row")?.classList.remove("checked");
-        node.querySelector(".tree-check")?.classList.remove("checked");
-        node.querySelector(".shortcut-row")?.classList.remove("checked");
-        node.querySelector(".shortcut-check")?.classList.remove("checked");
-        if (node.classList.contains("shortcut-row")) {
-          node.classList.remove("checked");
-          node.querySelector(".shortcut-check")?.classList.remove("checked");
-        }
-        if (node.classList.contains("tree-node")) {
-          node.querySelector(".tree-row")?.classList.remove("checked");
-          node.querySelector(".tree-check")?.classList.remove("checked");
-        }
-      });
+      // 展開済みのツリーのチェックも外す
+      const row = document.querySelector(`.tree-node[data-path="${CSS.escape(path)}"] > .tree-row`);
+      row?.classList.remove("checked");
+      row?.querySelector(".tree-check").classList.remove("checked");
       renderSelectedList();
     };
 
