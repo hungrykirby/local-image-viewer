@@ -139,7 +139,9 @@ D:\ai\2026-10\0001.png  →  <軽量版フォルダ>\ai\2026-10\0001.png.webp
 
 ### 元の画像がなくなった軽量版を消す
 
-ビュアーの「🗑 削除」で消した画像は、軽量版も消えます。エクスプローラーなどで元の画像を消したり、`VIEWER_SOURCE_DIRS` からフォルダを外したりした場合、軽量版は残って表示され続けます。`convert.py --clean` で消してください。
+ビュアーの「🗑 削除」で消した画像は、軽量版も消えます。エクスプローラーなどで元の画像を消した場合、軽量版は残って表示され続けます。`convert.py --clean` で消してください。
+
+`VIEWER_SOURCE_DIRS` からフォルダを外した場合も軽量版は残りますが、`--clean` では消えません（別のPCで作った軽量版を消してしまわないため）。`convert.py` がフォルダの名前を表示するので、不要なら軽量版フォルダから手で削除してください。
 
 USBドライブが外れているときに全部消してしまわないよう、変換元のフォルダが見つからない場合は何も消しません。フォルダはあっても元の画像が1枚も残っていない場合は、そのフォルダの軽量版を消しません。
 
@@ -358,6 +360,32 @@ journalctl -u local-image-viewer -f   # ログを見る
 - `RequiresMountsFor` が無いと、USBドライブのマウント前にサーバーが起動し、画像が0枚になることがあります。
 - Raspberry Pi OS（Bookworm以降）には既定の `pi` ユーザーが無いため、`User` には自分のユーザー名を指定します。
 - `PYTHONUNBUFFERED=1` は、起動時のメッセージをすぐに `journalctl` へ出すための指定です。
+
+### PCで変換してUSBメモリで渡す
+
+Raspberry Pi での変換は時間がかかるため、PCで軽量版を作り、軽量版だけを入れたUSBメモリをRaspberry Piに挿す方法もあります。元の画像はPCに置いたままで構いません。例では、USBメモリがPCで `E:`、Raspberry Piで `/mnt/usb` になるものとします。
+
+| 機器 | `.env` の設定 |
+| --- | --- |
+| PC | `VIEWER_SOURCE_DIRS=D:\ai`、`VIEWER_LIGHT_DIR=E:\light` |
+| Raspberry Pi | `VIEWER_LIGHT_DIR=/mnt/usb/light`（`VIEWER_SOURCE_DIRS` は空のまま） |
+
+1. PCにUSBメモリを挿し、`convert.py` を実行します。2回目からは、追加・差し替えた画像だけを変換します。
+2. PCでUSBメモリを安全に取り外し、Raspberry Piに挿し替えます。
+
+```sh
+sudo systemctl stop local-image-viewer && sudo umount /mnt/usb
+# ここでUSBメモリを挿し替える
+sudo mount /mnt/usb && sudo systemctl start local-image-viewer
+```
+
+- 元の画像がRaspberry Piに無いため、ビュアーの「🗑 削除」は使えません。PCで元の画像を消し、`convert.py --clean` を実行してください。Raspberry Piで削除もしたい場合は、元の画像もUSBメモリに入れ、「[セットアップと起動](#セットアップと起動)」の例のように両方のフォルダを設定します。
+- Raspberry PiでNightdropから受信する場合、受信した画像はRaspberry Piで `convert.py` を実行すると表示されます。PCでも受信しているときは、受信フォルダの名前をPCと別にしてください。同じ名前だと、軽量版が同じフォルダに混ざります。
+- 新しくフォーマットするなら exFAT を勧めます。FAT32 は1つのフォルダに入るファイルの数に上限（約65,000。名前が長いほど減る）があります。exFAT の場合、`/etc/fstab` は次のように書きます。
+
+```
+UUID=XXXX-XXXX  /mnt/usb  exfat  defaults,nofail,x-systemd.device-timeout=10s,uid=1000,gid=1000,umask=022  0  0
+```
 
 ## ファイル構成とローカル設定
 

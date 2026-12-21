@@ -152,7 +152,7 @@ def light_folders():
 
 
 def clean(roots, missing, expected):
-    """元の画像がなくなった軽量版を消す。"""
+    """元の画像がなくなった軽量版を消す。今の変換元にないフォルダは、別の PC で作ったものかもしれないので触らない。"""
     if missing:
         # USB ドライブが外れているときなどに、全部消してしまわないように
         print("見つからない変換元のフォルダがあるため、軽量版は消しません")
@@ -160,10 +160,12 @@ def clean(roots, missing, expected):
     keep = {os.path.normcase(path) for path in expected}
     removed = size = 0
     for name in light_folders():
+        if name not in roots:
+            continue
         folder = os.path.join(config.LIGHT_DIR, name)
         lights = light.scan_lights(folder)
         stale = [path for path in lights if os.path.normcase(path) not in keep]
-        if name in roots and stale and len(stale) == len(lights):
+        if stale and len(stale) == len(lights):
             # マウント先のフォルダだけがあって、中身のドライブが外れている場合など
             print(f"[警告] {roots[name]} に、軽量版の元の画像が1枚もないため、軽量版は消しません。"
                   f"本当に全部消す場合は {folder} を削除してください")
@@ -327,8 +329,8 @@ def main():
         print(f"変換元: {folder or root}  {len(sources)} 枚")
         expected.update((light.light_for(name, root, source), source) for source in sources)
     extra = [name for name in light_folders() if name not in all_roots]
-    if extra and not args.clean:
-        print(f"今の変換元にないフォルダが軽量版に残っています（消すには --clean）: {'、'.join(extra)}")
+    if extra:
+        print(f"今の変換元にないフォルダが軽量版にあります（--clean でも消しません。不要なら手で削除してください）: {'、'.join(extra)}")
 
     done = {} if args.rebuild else {d: s for d, s in expected.items() if light.is_current(d, s)}
     todo = {d: s for d, s in expected.items() if d not in done}
