@@ -26,6 +26,10 @@ from PIL import Image, ImageOps
 import config
 import light
 
+# もともと非可逆に圧縮されている形式（Pillow での名前）。縮小しないなら、圧縮し直さずにそのまま使う
+LOSSY_FORMATS = {"JPEG", "MPO", "WEBP", "AVIF"}
+# 変換するとアニメーションが止まる形式（GIF は拡張子で見分けて、変換しない）
+ANIMATED_FORMATS = {"WEBP", "AVIF"}
 # 色の情報（ICC プロファイル）を引き継ぐ元の画像の色の形。白黒の画像のプロファイルはカラーにすると合わない
 ICC_MODES = {"RGB", "RGBA", "P", "PA"}
 OPAQUE = 255
@@ -49,26 +53,32 @@ EXIT_INTERRUPTED = 130
 # ============================================================
 
 def encode(source):
-    """source の軽量版の中身を返す。"""
+    """source の軽量版の中身を返す。
+    長辺が LIGHT_MAX_PX を超える画像は、縮小して非可逆の WebP にする。
+    縮小しない画像は画質を落とさない。画面に拡大して表示されるので、非可逆に圧縮すると細部と色がにじんで見える。"""
     with open(source, "rb") as f:
         original = f.read()
     if os.path.splitext(source)[1].lower() in light.COPIED_EXTENSIONS:
         return original
     with Image.open(io.BytesIO(original)) as im:
-        is_webp = im.format == "WEBP"
-        if is_webp and getattr(im, "is_animated", False):
+        shrink = max(im.size) > config.LIGHT_MAX_PX
+        animated = im.format in ANIMATED_FORMATS and getattr(im, "is_animated", False)
+        if animated or (im.format in LOSSY_FORMATS and not shrink):
             return original
-        options = {"quality": config.LIGHT_QUALITY}
+        options = {}
         if im.mode in ICC_MODES and im.info.get("icc_profile"):
             options["icc_profile"] = im.info["icc_profile"]
         # 向きの情報（EXIF）は保存しないので、先に画像そのものを回しておく
         converted = flatten(ImageOps.exif_transpose(im))
-        # 長辺が LIGHT_MAX_PX を超える画像だけ縮小する（小さい画像は拡大しない）
-        converted.thumbnail((config.LIGHT_MAX_PX, config.LIGHT_MAX_PX), Image.Resampling.LANCZOS)
+        if shrink:
+            converted.thumbnail((config.LIGHT_MAX_PX, config.LIGHT_MAX_PX), Image.Resampling.LANCZOS)
+            options["quality"] = config.LIGHT_QUALITY
+        else:
+            options["lossless"] = True
         buf = io.BytesIO()
         converted.save(buf, "WEBP", **options)
-    # もともと WebP の画像は、変換しても小さくならなければ、画質を落とさずそのまま使う
-    if is_webp and buf.tell() >= len(original):
+    # 可逆の WebP にしても元の画像より小さくならなければ、元の画像をそのまま使う
+    if not shrink and buf.tell() >= len(original):
         return original
     return buf.getvalue()
 

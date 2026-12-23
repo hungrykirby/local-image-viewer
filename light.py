@@ -4,17 +4,19 @@
   - 元のディレクトリ構成をそのまま写す。どの画像の軽量版かはパスから分かるので、対応表は持たない
       D:\\ai\\2026-10\\0001.png  →  <軽量版フォルダ>\\ai\\2026-10\\0001.png.webp
   - 軽量版の更新日時は元の画像に合わせる。違っていれば、元の画像が差し替えられている
+  - 縮小しない画像は、元のファイルをそのまま使うことがある。名前は .webp でも、中身は JPEG などのことがある
 server.py も使うので、変換に使う Pillow はここでは読み込まない。
 """
 
 import os
 
-from config import IMAGE_EXTENSIONS, LIBRARY_DIR, LIGHT_DIR, SOURCE_DIRS, is_within, scan_images
+from config import IMAGE_EXTENSIONS, LIBRARY_DIR, LIGHT_DIR, SOURCE_DIRS, image_mimetype, is_within, scan_images
 
 LIGHT_EXT = ".webp"
 COPIED_EXTENSIONS = {".gif"}  # 変換するとアニメーションが止まる形式。名前も中身もそのままコピーする
-# 軽量版の拡張子と Content-Type（Python の版によっては .webp の Content-Type が分からないため、自分で持つ）
+# 軽量版の拡張子と、中身の形式が分からないときの Content-Type
 LIGHT_MIMETYPES = {LIGHT_EXT: "image/webp", ".gif": "image/gif"}
+SNIFF_BYTES = 32
 MTIME_TOLERANCE_SECONDS = 2  # FAT32 は更新日時を2秒単位でしか記録できない
 
 
@@ -81,6 +83,13 @@ def source_for(light, roots):
     if os.path.splitext(rel)[1].lower() == LIGHT_EXT:
         rel = rel[:-len(LIGHT_EXT)]
     return os.path.join(roots[name], rel)
+
+
+def content_type(light):
+    """軽量版を送るときの Content-Type。中身が WebP とは限らないので、拡張子ではなく中身で決める。"""
+    with open(light, "rb") as f:
+        head = f.read(SNIFF_BYTES)
+    return image_mimetype(head) or LIGHT_MIMETYPES[os.path.splitext(light)[1].lower()]
 
 
 def is_current(light, source):

@@ -22,7 +22,7 @@ from config import (
     load_folders, save_folders,
 )
 from light import (
-    LIGHT_MIMETYPES, is_current, relative_light, resolve_light, scan_lights, source_for, source_roots,
+    content_type, is_current, relative_light, resolve_light, scan_lights, source_for, source_roots,
 )
 from receiver import STATUS_HTTP, Receiver, UploadError
 
@@ -131,7 +131,7 @@ def api_images():
 @app.route("/api/image/<int:index>")
 def api_image(index):
     path = image_path(index)
-    response = send_file(path, mimetype=LIGHT_MIMETYPES[os.path.splitext(path)[1].lower()])
+    response = send_file(path, mimetype=content_type(path))
     log_image(index, path, response.status_code)
     return response
 

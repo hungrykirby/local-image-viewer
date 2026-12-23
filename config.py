@@ -50,6 +50,24 @@ LIGHT_QUALITY     = int(os.environ.get("VIEWER_LIGHT_QUALITY") or 85)
 
 FOLDERS_JSON = os.path.join(APP_DIR, "folders.json")
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".avif"}
+AVIF_BRANDS = {b"avif", b"avis", b"mif1", b"msf1"}
+
+
+def image_mimetype(head):
+    """ファイルの先頭のバイト列から、画像の Content-Type を判定する。画像でなければ None。"""
+    if head.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if head[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "image/webp"
+    if head.startswith(b"BM"):
+        return "image/bmp"
+    if head[4:8] == b"ftyp" and head[8:12] in AVIF_BRANDS:
+        return "image/avif"
+    return None
 
 
 # ============================================================

@@ -18,7 +18,7 @@ import uuid
 from datetime import datetime
 from logging.handlers import RotatingFileHandler
 
-from config import is_within
+from config import image_mimetype, is_within
 
 # ============================================================
 #  定数
@@ -55,7 +55,6 @@ SHA256_PATTERN   = re.compile(r"[0-9a-f]{64}")
 FORBIDDEN_CHARS  = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f]')
 WINDOWS_RESERVED = {"CON", "PRN", "AUX", "NUL"} \
     | {f"COM{i}" for i in range(1, 10)} | {f"LPT{i}" for i in range(1, 10)}
-AVIF_BRANDS      = {b"avif", b"avis", b"mif1", b"msf1"}
 
 
 class UploadError(Exception):
@@ -112,14 +111,7 @@ def sanitize_filename(name, allowed_extensions):
 
 
 def looks_like_image(head):
-    return (
-        head.startswith(b"\xff\xd8\xff")                       # JPEG
-        or head.startswith(b"\x89PNG\r\n\x1a\n")               # PNG
-        or head[:6] in (b"GIF87a", b"GIF89a")                  # GIF
-        or (head[:4] == b"RIFF" and head[8:12] == b"WEBP")     # WebP
-        or head.startswith(b"BM")                              # BMP
-        or (head[4:8] == b"ftyp" and head[8:12] in AVIF_BRANDS)  # AVIF
-    )
+    return image_mimetype(head) is not None
 
 
 def hash_file(path):
