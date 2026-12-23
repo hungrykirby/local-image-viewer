@@ -12,5 +12,5 @@ venv/
 .env.*
 !.env.example
 
-# Nightdropの受信DB・ログ
+# Nightdropの受信DB・ログ、軽量版の画像
 /data/

@@ -18,6 +18,8 @@ import uuid
 from datetime import datetime
 from logging.handlers import RotatingFileHandler
 
+from config import image_mimetype, is_within
+
 # ============================================================
 #  定数
 # ============================================================
@@ -53,7 +55,6 @@ SHA256_PATTERN   = re.compile(r"[0-9a-f]{64}")
 FORBIDDEN_CHARS  = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f]')
 WINDOWS_RESERVED = {"CON", "PRN", "AUX", "NUL"} \
     | {f"COM{i}" for i in range(1, 10)} | {f"LPT{i}" for i in range(1, 10)}
-AVIF_BRANDS      = {b"avif", b"avis", b"mif1", b"msf1"}
 
 
 class UploadError(Exception):
@@ -110,20 +111,7 @@ def sanitize_filename(name, allowed_extensions):
 
 
 def looks_like_image(head):
-    return (
-        head.startswith(b"\xff\xd8\xff")                       # JPEG
-        or head.startswith(b"\x89PNG\r\n\x1a\n")               # PNG
-        or head[:6] in (b"GIF87a", b"GIF89a")                  # GIF
-        or (head[:4] == b"RIFF" and head[8:12] == b"WEBP")     # WebP
-        or head.startswith(b"BM")                              # BMP
-        or (head[4:8] == b"ftyp" and head[8:12] in AVIF_BRANDS)  # AVIF
-    )
-
-
-def is_within(path, directory):
-    path = os.path.normcase(os.path.realpath(path))
-    directory = os.path.normcase(os.path.realpath(directory))
-    return os.path.commonpath([path, directory]) == directory
+    return image_mimetype(head) is not None
 
 
 def hash_file(path):
@@ -229,7 +217,7 @@ class Receiver:
 
     # ---------- 保存 ----------
 
-    def receive(self, stream, batch, sha256, filename, modified_at, on_saved=None):
+    def receive(self, stream, batch, sha256, filename, modified_at):
         """画像を保存し (status, 保存先の絶対パス or None) を返す。失敗時は UploadError。"""
         batch = validate_batch(batch)
         sha256 = validate_sha256(sha256)
@@ -269,8 +257,6 @@ class Receiver:
             if os.path.exists(tmp):
                 os.remove(tmp)
 
-        if on_saved:
-            on_saved(dest)
         return "saved", dest
 
     def _write_temp(self, stream, tmp):

@@ -3,13 +3,14 @@ iPad/Android画像ビュアー サーバー v4
 使い方:
   1. pip install -r requirements.txt
   2. .env.example を .env にコピーし、VIEWER_UPLOAD_TOKEN を設定（Nightdropから受信する場合）
-  3. python server.py
-  4. ブラウザで http://<PCのIPアドレス>:5000/images を開く（/ は「ページが読み込めませんでした」と出すだけ）
-  5. （任意）python convert.py で、表示用の軽い画像をまとめて作っておく
+  3. .env の VIEWER_SOURCE_DIRS に画像のフォルダを書き、python convert.py で軽量版を作る（軽量版がある画像だけを表示する）
+  4. python server.py
+  5. ブラウザで http://<PCのIPアドレス>:5000/images を開く（/ は「ページが読み込めませんでした」と出すだけ）
 """
 
 import hmac
 import os
+import sys
 import threading
 import time
 
@@ -17,16 +18,16 @@ from flask import Flask, abort, jsonify, request, send_file
 from werkzeug.exceptions import BadRequest, RequestEntityTooLarge
 
 from config import (
-    DATA_DIR, HOST, IMAGE_EXTENSIONS, LIBRARY_DIR, MAX_UPLOAD_BYTES, PORT,
-    PREVIEW_DIR, PREVIEW_FORMAT, PREVIEW_QUALITY, UPLOAD_TOKEN,
-    load_folders, save_folders, scan_images,
+    DATA_DIR, HOST, IMAGE_EXTENSIONS, LIBRARY_DIR, LIGHT_DIR, MAX_UPLOAD_BYTES, PORT, UPLOAD_TOKEN,
+    load_folders, save_folders,
 )
-from preview import Previews
-from receiver import STATUS_HTTP, Receiver, UploadError, is_within
+from light import (
+    content_type, is_current, relative_light, resolve_light, scan_lights, source_for, source_roots,
+)
+from receiver import STATUS_HTTP, Receiver, UploadError
 
 FORM_OVERHEAD_BYTES = 64 * 1024  # バッチ名・ハッシュ値などファイル以外の送信内容の分
 VIEWER_PATH = "/images"  # ビュアーの画面のURL
-LIBRARY_LABEL = "受信フォルダ（Nightdrop）"
 MB = 1024 * 1024
 
 # プロジェクト全体を公開せず、必要なファイルだけを明示的に配信する。
@@ -34,20 +35,40 @@ app = Flask(__name__, static_folder=None)
 app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_BYTES + FORM_OVERHEAD_BYTES
 
 receiver = Receiver(LIBRARY_DIR, DATA_DIR, MAX_UPLOAD_BYTES, IMAGE_EXTENSIONS)
-previews = Previews(PREVIEW_DIR, PREVIEW_FORMAT, PREVIEW_QUALITY)
+try:
+    SOURCE_ROOTS = source_roots()  # 削除するときに、軽量版から元の画像を探すのに使う
+except ValueError as e:
+    sys.exit(str(e))
 
-# 画像はインデックスで指定する。削除した画像は None にしてインデックスをずらさない。
+# 表示する軽量版の一覧。画像はインデックスで指定する。削除した画像は None にしてインデックスをずらさない。
 IMAGE_LIST = []
 IMAGE_LOCK = threading.Lock()
 
 
 # ============================================================
-#  画像スキャン（フォルダ設定・スキャン自体は config.py）
+#  画像スキャン（軽量版フォルダの中だけを見る。元の画像は見ない）
 # ============================================================
+
+def selected_folders():
+    """表示するフォルダ（軽量版フォルダからの相対パス）。何も選んでいなければ空。"""
+    # 軽量版フォルダの外を指す設定（以前の版が保存した、元の画像のフォルダの絶対パス）は使わない
+    return [f for f in load_folders() if resolve_light(f)]
+
+
+def scan(folders):
+    images = []
+    for path in [resolve_light(f) for f in folders] or [LIGHT_DIR]:
+        if not os.path.isdir(path):
+            print(f"[警告] フォルダが見つかりません: {path}")
+        images.extend(scan_lights(path))
+    images = list(dict.fromkeys(images))  # 親と子のフォルダを両方選んだときの重複を除く
+    print(f"[INFO] 画像ファイル数: {len(images)}")
+    return images
+
 
 def rescan(folders):
     global IMAGE_LIST
-    images = scan_images(folders)
+    images = scan(folders)
     with IMAGE_LOCK:
         IMAGE_LIST = images
     return image_summary()
@@ -61,14 +82,16 @@ def image_summary():
         }
 
 
-def add_received_image(path):
-    """受信した画像が閲覧対象のフォルダ内なら、再スキャンなしで一覧に加える。"""
-    if any(os.path.isdir(f) and is_within(path, f) for f in load_folders()):
-        with IMAGE_LOCK:
-            IMAGE_LIST.append(path)
+def image_path(index):
+    """番号の画像（軽量版）のパス。なければ 404 を返す。"""
+    with IMAGE_LOCK:
+        path = IMAGE_LIST[index] if 0 <= index < len(IMAGE_LIST) else None
+    if path is None or not os.path.isfile(path):
+        abort(404)
+    return path
 
 
-IMAGE_LIST = scan_images(load_folders())
+IMAGE_LIST = scan(selected_folders())
 
 
 # ============================================================
@@ -107,124 +130,74 @@ def api_images():
 
 @app.route("/api/image/<int:index>")
 def api_image(index):
-    with IMAGE_LOCK:
-        path = IMAGE_LIST[index] if 0 <= index < len(IMAGE_LIST) else None
-    if path is None or not os.path.isfile(path):
-        abort(404)
-    # 表示用に変換した軽い画像があればそちらを返す（なければ元の画像を返し、裏で変換する）
-    file, mimetype, served = previews.lookup(path)
-    response = send_file(file, mimetype=mimetype)
-    log_image(index, path, file, served, response.status_code)
+    path = image_path(index)
+    response = send_file(path, mimetype=content_type(path))
+    log_image(index, path, response.status_code)
     return response
 
 
-def describe_file(path):
-    """ログ用に「WEBP 0.9MB」の形で、ファイルの形式とサイズを返す。"""
-    ext = os.path.splitext(path)[1].lstrip(".").upper()
-    try:
-        return f"{ext} {os.path.getsize(path) / MB:.1f}MB"
-    except OSError:
-        return ext
-
-
-def log_image(index, source, file, served, status_code):
-    """送った画像が変換済みかどうかを、1枚ごとにコンソールに出す。"""
-    line = f"[画像] {time.strftime('%H:%M:%S')} #{index} {served} {describe_file(file)}"
-    if file != source:
-        line += f"（元の画像 {describe_file(source)}）"
-    if status_code == 304:
-        line += " 304（ブラウザが手元に持っている画像を使う）"
-    print(f"{line}  {request.remote_addr}  {os.path.basename(source)}", flush=True)
+def log_image(index, path, status_code):
+    """送った画像とそのサイズを、1枚ごとにコンソールに出す。"""
+    note = " 304（ブラウザが手元に持っている画像を使う）" if status_code == 304 else ""
+    print(f"[画像] {time.strftime('%H:%M:%S')} #{index} {os.path.getsize(path) / MB:.1f}MB{note}"
+          f"  {request.remote_addr}  {relative_light(path)}", flush=True)
 
 
 @app.route("/api/image/<int:index>/delete", methods=["POST"])
 def api_delete_image(index):
-    with IMAGE_LOCK:
-        path = IMAGE_LIST[index] if 0 <= index < len(IMAGE_LIST) else None
-    if path is None or not os.path.isfile(path):
-        abort(404)
-    preview = previews.path_for(path)  # 移動するとパスが変わるため、移動する前に求める
-    dest, sha256 = receiver.trash(path)
-    previews.remove(preview)
+    """元の画像をゴミ箱フォルダへ移し、軽量版を消す。元の画像を移せないときは、軽量版も消さない。"""
+    path = image_path(index)
+    source = source_for(path, SOURCE_ROOTS)
+    if source is None or not os.path.isfile(source):
+        return jsonify({"status": "error", "message": "元の画像が見つからないため削除できません"}), 409
+    if not is_current(path, source):
+        # 表示中の画像とは違う画像を消してしまわないように
+        return jsonify({"status": "error", "message": "元の画像が差し替えられています。convert.py を実行してください"}), 409
+    dest, sha256 = receiver.trash(source)
+    try:
+        os.remove(path)
+    except OSError as e:
+        print(f"[警告] 軽量版を消せませんでした（convert.py --clean で消せます）: {path}: {e!r}")
     with IMAGE_LOCK:
         if index < len(IMAGE_LIST) and IMAGE_LIST[index] == path:
             IMAGE_LIST[index] = None
-    receiver.log("trashed", filename=path, sha256=sha256, remote=request.remote_addr, detail=dest)
+    receiver.log("trashed", filename=source, sha256=sha256, remote=request.remote_addr, detail=dest)
     return jsonify({"status": "deleted"})
 
 
 @app.route("/api/rescan", methods=["POST"])
 def api_rescan():
-    return jsonify(rescan(load_folders()))
+    return jsonify(rescan(selected_folders()))
 
 
 @app.route("/api/folders", methods=["GET"])
 def api_get_folders():
-    return jsonify({"folders": load_folders()})
+    return jsonify({"folders": selected_folders()})
 
 
 @app.route("/api/folders", methods=["POST"])
 def api_set_folders():
     folders = request.get_json().get("folders", [])
-    valid = [f for f in folders if os.path.isdir(f)]
+    valid = [f for f in folders if (path := resolve_light(f)) and os.path.isdir(path)]
     save_folders(valid)
     return jsonify({"folders": valid, **rescan(valid)})
 
 
+def subfolders(path):
+    return sorted(e.name for e in os.scandir(path) if e.is_dir() and not e.name.startswith("."))
+
+
 @app.route("/api/browse")
 def api_browse():
-    req_path = request.args.get("path", "")
-
-    if not req_path:
-        if os.name == "nt":
-            import string
-            drives = []
-            for d in string.ascii_uppercase:
-                drive = f"{d}:\\"
-                if os.path.isdir(drive):
-                    drives.append({"name": drive, "path": drive, "hasChildren": True})
-            return jsonify({"path": "", "entries": drives})
-        else:
-            req_path = "/"
-
-    req_path = os.path.normpath(req_path)
-    if not os.path.isdir(req_path):
+    """軽量版フォルダの中のフォルダ。path は軽量版フォルダからの相対パス（空なら直下）。"""
+    path = resolve_light(request.args.get("path", ""))
+    if path is None or not os.path.isdir(path):
         return jsonify({"error": "not a directory"}), 400
-
     entries = []
-    try:
-        for name in sorted(os.listdir(req_path)):
-            full = os.path.join(req_path, name)
-            if os.path.isdir(full) and not name.startswith("."):
-                try:
-                    has_children = any(
-                        os.path.isdir(os.path.join(full, c))
-                        for c in os.listdir(full)
-                        if not c.startswith(".")
-                    )
-                except PermissionError:
-                    has_children = False
-                entries.append({"name": name, "path": full, "hasChildren": has_children})
-    except PermissionError:
-        return jsonify({"error": "permission denied"}), 403
-
-    return jsonify({"path": req_path, "entries": entries})
-
-
-@app.route("/api/special-folders")
-def api_special_folders():
-    """受信フォルダと、Windowsの特殊フォルダ（ピクチャ・ダウンロードなど）を返す"""
-    specials = [{"name": LIBRARY_LABEL, "path": LIBRARY_DIR, "hasChildren": True}]
-    if os.name == "nt":
-        userprofile = os.environ.get("USERPROFILE", "")
-        candidates = [
-            ("ピクチャ",     os.path.join(userprofile, "Pictures")),
-            ("ダウンロード", os.path.join(userprofile, "Downloads")),
-        ]
-        for label, path in candidates:
-            if os.path.isdir(path):
-                specials.append({"name": label, "path": path, "hasChildren": True})
-    return jsonify({"specials": specials})
+    for name in subfolders(path):
+        full = os.path.join(path, name)
+        entries.append({"name": name, "path": relative_light(full), "hasChildren": bool(subfolders(full))})
+    return jsonify({"entries": entries})
 
 
 # ============================================================
@@ -280,9 +253,8 @@ def api_upload():
         return upload_response("invalid", "file がありません")
 
     try:
-        status, dest = receiver.receive(
-            file.stream, batch, sha256, filename, form.get("modified_at"),
-            on_saved=add_received_image)
+        # 受信した画像は、次に convert.py を実行したときに表示対象になる
+        status, dest = receiver.receive(file.stream, batch, sha256, filename, form.get("modified_at"))
     except UploadError as e:
         receiver.log(e.status, **log_info, detail=e.message)
         return upload_response(e.status, e.message)
@@ -316,7 +288,9 @@ if __name__ == "__main__":
     print("画像ビュアー サーバー v4 起動中...")
     print(f"画像枚数: {len(IMAGE_LIST)}")
     print(f"受信フォルダ: {LIBRARY_DIR}")
-    print(f"表示用の画像: {previews.describe()}")
+    print(f"軽量版フォルダ: {LIGHT_DIR}")
+    if not IMAGE_LIST:
+        print("※表示できる画像がありません。convert.py を実行して軽量版を作ってください")
     if not UPLOAD_TOKEN:
         print("※VIEWER_UPLOAD_TOKEN が未設定のため、Nightdropからの受信は無効です")
     print("ブラウザで以下のURLを開いてください:")
